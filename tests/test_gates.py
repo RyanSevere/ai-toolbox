@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-21
+# Last Updated: 2026-11-28
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -417,6 +417,15 @@ class TestOrphans(GateCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("tests/test_own.py", result.stdout)
         self.assertNotIn("core/tests/test_core_thing.py", result.stdout)
+
+    def test_a_lane_line_is_not_a_test_root(self):
+        """Intent: the pre-merge lane ticket, Done when 4. A run pre-merge: line holds a
+        command. Read as a root, it is stale and a push adding it is refused."""
+        self.write("tests/test_thing.py")
+        self.write(".github/test-roots", "tests\nrun pre-merge: python -m unittest\n")
+        self.commit()
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
 
 
 class SecretScan(GateCase):
@@ -1119,6 +1128,116 @@ class Tests(GateCase):
 
     def test_a_link_to_a_path_the_commit_tracks_is_refused(self):
         self.assert_link_refused("deps", tracked=True)
+
+    def test_a_lane_line_is_left_by_a_push_and_named(self):
+        """Intent: the pre-merge lane ticket, Done when 1. A push to a branch other than the
+        deploy branch runs the plain line, leaves the lane line, and names it."""
+        plain, lane = new_marker(self, "plain.out"), new_marker(self, "lane.out")
+        lane_declaration(self, f'run: echo plain > "{plain.as_posix()}"',
+                               f'run pre-merge: echo lane > "{lane.as_posix()}"')
+        result = lane_gate(self, ref="refs/heads/feature", push=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(plain.exists(), "the plain line did not run")
+        self.assertFalse(lane.exists(), "a push off the deploy branch ran a lane line")
+        self.assertIn(f'left for the pre-merge lane: echo lane > "{lane.as_posix()}"',
+                      result.stdout)
+
+    def test_run_by_hand_with_no_ref_leaves_a_lane_line(self):
+        """Intent: the pre-merge lane ticket, Decided. Run by hand with no ref named, a
+        lane line is left, since only a push to the deploy branch runs it."""
+        lane = new_marker(self, "lane.out")
+        lane_declaration(self, 'run: echo plain', f'run pre-merge: echo lane > "{lane.as_posix()}"')
+        result = lane_gate(self)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(lane.exists(), "a run with no ref ran a lane line")
+        self.assertIn("left for the pre-merge lane: ", result.stdout)
+
+    def test_when_every_line_is_in_the_lane_nothing_runs_and_the_gate_passes(self):
+        """Intent: the pre-merge lane ticket, Edge cases, boundary values. With every
+        command in the lane, a push off the deploy branch runs none, passes, and names
+        each one left."""
+        first, second = new_marker(self, "first.out"), new_marker(self, "second.out")
+        lane_declaration(self, f'run pre-merge: echo a > "{first.as_posix()}"',
+                               f'run pre-merge: echo b > "{second.as_posix()}"')
+        result = lane_gate(self, ref="refs/heads/feature", push=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(first.exists() or second.exists(), "a lane line ran")
+        self.assertEqual(result.stdout.count("left for the pre-merge lane: "), 2, result.stdout)
+
+    def test_a_run_line_with_an_unknown_word_is_refused_before_anything_runs(self):
+        """Intent: the pre-merge lane ticket, Done when 3. A run line with any other word
+        before its colon is refused before any command starts: a line the gate cannot read
+        never decides what runs."""
+        plain = new_marker(self, "plain.out")
+        lane_declaration(self, f'run: echo plain > "{plain.as_posix()}"', "run premerge: echo x")
+        result = lane_gate(self)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("cannot use", result.stdout)
+        self.assertFalse(plain.exists(), "a command ran before the refusal")
+
+    def test_lane_mode_runs_only_the_lane_lines(self):
+        """Intent: the pre-merge lane ticket, Decided. With TESTS_LANE=pre-merge the gate
+        runs only the lane's lines, all of them, and no plain line."""
+        plain = new_marker(self, "plain.out")
+        first, second = new_marker(self, "first.out"), new_marker(self, "second.out")
+        lane_declaration(self, f'run: echo plain > "{plain.as_posix()}"',
+                               f'run pre-merge: echo a > "{first.as_posix()}"',
+                               f'run pre-merge: echo b > "{second.as_posix()}"')
+        result = lane_gate(self, lane="pre-merge")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(first.exists() and second.exists(), "a lane line did not run")
+        self.assertFalse(plain.exists(), "a plain line ran in lane mode")
+
+    def test_lane_mode_is_not_inherited_by_the_commands_it_runs(self):
+        """Intent: the pre-merge lane ticket, Edge cases, state across runs. The gate reads
+        TESTS_LANE once and unsets it, so a command that runs the gate again is not in lane
+        mode."""
+        seen = new_marker(self, "lane-seen.out")
+        lane_declaration(self, f'run pre-merge: echo "${{TESTS_LANE:-unset}}" > "{seen.as_posix()}"')
+        result = lane_gate(self, lane="pre-merge")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(seen.exists(), "the lane command did not run")
+        self.assertEqual(seen.read_text(encoding="utf-8").strip(), "unset")
+
+    def test_an_unknown_lane_is_refused_before_anything_runs(self):
+        """Intent: the pre-merge lane ticket, Decided. TESTS_LANE set to any other value is
+        refused before any command starts."""
+        plain, lane = new_marker(self, "plain.out"), new_marker(self, "lane.out")
+        lane_declaration(self, f'run: echo plain > "{plain.as_posix()}"',
+                               f'run pre-merge: echo lane > "{lane.as_posix()}"')
+        result = lane_gate(self, lane="nightly")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("unknown lane", result.stdout)
+        self.assertFalse(plain.exists() or lane.exists(), "a command ran before the refusal")
+
+
+def new_marker(case: unittest.TestCase, name: str) -> Path:
+    """A path in a fresh folder outside the repository, for a command to write when it runs.
+    The gate prints a command's text and not its output, so only a file proves a run."""
+    folder = Path(tempfile.mkdtemp())
+    case.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+    return folder / name
+
+
+def lane_gate(case: unittest.TestCase, lane: str | None = None, ref: str | None = None,
+              push: bool = False):
+    """Runs the case's gate with TESTS_LANE and PUSH_REMOTE_REF as given, and neither
+    otherwise. With push, the gate is handed the committed head as a push of a new branch."""
+    env = {k: v for k, v in os.environ.items() if k not in ("TESTS_LANE", "PUSH_REMOTE_REF")}
+    if lane is not None:
+        env["TESTS_LANE"] = lane
+    if ref is not None:
+        env["PUSH_REMOTE_REF"] = ref
+    args = (case.git("rev-parse", "HEAD"), "0" * 40) if push else ()
+    with unittest.mock.patch.dict(os.environ, env, clear=True):
+        return case.run_gate(*args)
+
+
+def lane_declaration(case: unittest.TestCase, *lines: str) -> None:
+    """Commits a test-roots file holding the lines, with a gate-config naming a deploy branch."""
+    case.gate_config(config_dir=".github", deploy_branch="main")
+    case.write(".github/test-roots", "".join(f"{line}\n" for line in lines))
+    case.commit()
 
 
 class Typecheck(GateCase):
@@ -2248,6 +2367,199 @@ class PrePushReport(PrePushCase):
         self.assertGreaterEqual(report["seconds"], report["gates"]["slow"]["seconds"])
 
 
+@unittest.skipIf(SH is None, "no POSIX shell available; not reporting a pass")
+class TestDecl(unittest.TestCase):
+    """The shared reader of a test-roots file, sourced the way the gates source it."""
+
+    EXERCISES = ["githooks/lib/test_decl.sh"]
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+
+    def call(self, *words: str):
+        library = (GATES.parent / "lib" / "test_decl.sh").as_posix()
+        env = {**os.environ, "LC_ALL": "C"}
+        env["PATH"] = str(Path(SH).parent) + os.pathsep + env.get("PATH", "")
+        return subprocess.run([SH, "-c", '. "$1" && shift && "$@"', "sh", library, *words],
+                              cwd=self.folder, capture_output=True, text=True, env=env)
+
+    def commands(self, text: str):
+        path = self.folder / "test-roots"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        return self.call("decl_commands", path.as_posix())
+
+    def test_plain_and_lane_lines_come_out_in_file_order(self):
+        """Intent: the pre-merge lane ticket, Touches. One record for each run line,
+        <lane><TAB><command>, with - for a plain line and pre-merge for a lane line."""
+        result = self.commands("tests\nrun: echo one\nrun pre-merge: echo two\nrun: echo three\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["-\techo one", "pre-merge\techo two", "-\techo three"])
+
+    def test_a_commented_line_and_a_blank_line_give_no_record(self):
+        """Intent: the pre-merge lane ticket, Touches. A commented run line is not a
+        command, as the tests gate has always read it, and a blank line is nothing."""
+        result = self.commands("# run: echo no\n\n# run pre-merge: echo no\nrun: echo yes\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["-\techo yes"])
+
+    def test_an_indented_line_and_trailing_whitespace_are_trimmed(self):
+        """Intent: the pre-merge lane ticket, Touches. The command is trimmed of leading
+        and trailing whitespace, and an indented run line is still a run line."""
+        result = self.commands("   run:   echo one   \n\trun pre-merge:  echo two \t \n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["-\techo one", "pre-merge\techo two"])
+
+    def test_an_unknown_word_before_the_colon_is_refused(self):
+        """Intent: the pre-merge lane ticket, Edge cases. A run line with any other word
+        before its colon is refused with a line saying so, and the status is non-zero."""
+        result = self.commands("run: echo fine\nrun premerge: echo x\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot use", result.stdout + result.stderr)
+
+    def test_every_directive_of_the_tests_gate_is_one(self):
+        """Intent: the pre-merge lane ticket, Touches. run:, run pre-merge:, parallel:
+        and link: are directives, so the orphan gate does not read them as roots."""
+        for line in ("run: echo x", "run pre-merge: echo x", "parallel: yes", "link: deps"):
+            with self.subTest(line=line):
+                result = self.call("decl_is_directive", line)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_root_path_and_an_exclude_are_not_directives(self):
+        """Intent: the pre-merge lane ticket, Touches. Anything else, such as a root path
+        or a ! exclude, is not a directive. The first call proves the library loaded, so a
+        missing library, which also returns non-zero, does not pass this."""
+        self.assertEqual(self.call("decl_is_directive", "run: echo x").returncode, 0)
+        for line in ("tests", "src/app", "!tests/slow"):
+            with self.subTest(line=line):
+                result = self.call("decl_is_directive", line)
+                self.assertNotEqual(result.returncode, 0)
+
+
+class Lane(PrePushCase):
+    """The lane command, end to end against a local bare remote."""
+
+    EXERCISES = ["githooks/lane.sh", "githooks/gates/tests.sh", "githooks/lib/**"]
+
+    def setUp(self):
+        super().setUp()
+        self.gate_config(config_dir=".github", deploy_branch="main")
+        self.plain = new_marker(self, "plain.out")
+        self.lane_marker = new_marker(self, "lane.out")
+
+    def lane(self, *args: str):
+        script = (GATES.parent / "lane.sh").as_posix()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["PATH"] = str(Path(SH).parent) + os.pathsep + env.get("PATH", "")
+        return subprocess.run([SH, script, *args], cwd=self.repo, env=env, text=True,
+                              capture_output=True, timeout=120)
+
+    def said(self, result) -> str:
+        return result.stdout + result.stderr
+
+    def lane_results(self) -> list[tuple[str, dict]]:
+        """Each lane result on the bare remote: the tag's name and its report.json."""
+        tags = subprocess.run(("git", "--git-dir", str(self.remote), "for-each-ref",
+                               "--format=%(refname)", "refs/tags/gate-report/"),
+                              capture_output=True, text=True).stdout.split()
+        found = []
+        for tag in tags:
+            if not tag.endswith("/pre-merge"):
+                continue
+            shown = subprocess.run(("git", "--git-dir", str(self.remote), "show",
+                                    f"{tag}:report.json"), capture_output=True, text=True)
+            found.append((tag, json.loads(shown.stdout)))
+        return found
+
+    def declare(self, *lines: str) -> str:
+        self.write(".github/test-roots", "".join(f"{line}\n" for line in lines))
+        return self.commit()
+
+    def test_the_lane_runs_only_lane_lines_and_publishes_a_pass(self):
+        """Intent: the pre-merge lane ticket, Done when 5. The lane runs the lane's
+        commands and no other, and publishes a result bound to the commit."""
+        sha = self.declare(f'run: echo plain > "{self.plain.as_posix()}"',
+                           f'run pre-merge: echo lane > "{self.lane_marker.as_posix()}"')
+        result = self.lane("pre-merge")
+        self.assertEqual(result.returncode, 0, self.said(result))
+        self.assertTrue(self.lane_marker.exists(), "the lane line did not run")
+        self.assertFalse(self.plain.exists(), "a plain line ran in the lane")
+        results = self.lane_results()
+        self.assertEqual(len(results), 1, self.said(result))
+        tag, report = results[0]
+        self.assertRegex(tag, rf"^refs/tags/gate-report/\d{{8}}-\d{{6}}/{sha}/pre-merge$")
+        self.assertEqual(report["commit"], sha)
+        self.assertEqual(report["lane"], "pre-merge")
+        self.assertEqual(report["status"], "pass")
+        for key in ("generated", "seconds", "detail"):
+            self.assertIn(key, report)
+
+    def test_a_failing_lane_publishes_a_failure_and_exits_nonzero(self):
+        """Intent: the pre-merge lane ticket, Done when 5. A failed run is published too,
+        so the check can tell failed from not run."""
+        sha = self.declare("run pre-merge: echo boom; exit 3")
+        result = self.lane("pre-merge")
+        self.assertNotEqual(result.returncode, 0, self.said(result))
+        results = self.lane_results()
+        self.assertEqual(len(results), 1, self.said(result))
+        self.assertEqual(results[0][1]["status"], "fail")
+        self.assertEqual(results[0][1]["commit"], sha)
+
+    def test_the_lane_runs_for_the_commit_it_is_given(self):
+        """Intent: the pre-merge lane ticket, Done when 5. The lane runs the lines the
+        given commit declares, in that commit's tree, while another is checked out."""
+        out = self.lane_marker.as_posix()
+        first = self.declare(f'run pre-merge: echo first > "{out}"')
+        self.declare(f'run pre-merge: echo second > "{out}"')
+        result = self.lane("pre-merge", first)
+        self.assertEqual(result.returncode, 0, self.said(result))
+        self.assertTrue(self.lane_marker.exists(), "the lane line did not run")
+        self.assertEqual(self.lane_marker.read_text(encoding="utf-8").strip(), "first")
+        results = self.lane_results()
+        self.assertEqual(len(results), 1, self.said(result))
+        self.assertEqual(results[0][1]["commit"], first)
+
+    def test_a_commit_with_no_lane_line_publishes_nothing(self):
+        """Intent: the pre-merge lane ticket, Done when 6. A commit that declares no lane
+        line says so, publishes nothing, runs nothing and exits 0."""
+        self.declare(f'run: echo plain > "{self.plain.as_posix()}"')
+        result = self.lane("pre-merge")
+        self.assertEqual(result.returncode, 0, self.said(result))
+        self.assertIn("no pre-merge lane command is declared", self.said(result))
+        self.assertFalse(self.plain.exists(), "a plain line ran in the lane")
+        self.assertEqual(self.lane_results(), [])
+
+    def test_a_result_that_cannot_be_pushed_fails_and_says_so(self):
+        """Intent: the pre-merge lane ticket, Done when 6. A result that never reached the
+        remote is indistinguishable from one never written, so the lane fails."""
+        self.declare(f'run pre-merge: echo lane > "{self.lane_marker.as_posix()}"')
+        self.git("remote", "set-url", "origin", str(self.remote / "does-not-exist"))
+        result = self.lane("pre-merge")
+        self.assertNotEqual(result.returncode, 0, self.said(result))
+        self.assertIn("did not reach the remote", self.said(result))
+
+    def test_another_lane_name_is_refused(self):
+        """Intent: the pre-merge lane ticket, Edge cases. There is one lane, and a
+        different name runs nothing and publishes nothing."""
+        self.declare(f'run pre-merge: echo lane > "{self.lane_marker.as_posix()}"')
+        result = self.lane("nightly")
+        self.assertNotEqual(result.returncode, 0, self.said(result))
+        self.assertIn("unknown lane", self.said(result))
+        self.assertFalse(self.lane_marker.exists(), "a lane line ran under another name")
+        self.assertEqual(self.lane_results(), [])
+
+    def test_a_commit_that_does_not_resolve_is_refused(self):
+        """Intent: the pre-merge lane ticket, Edge cases. A commit that does not resolve
+        runs nothing and publishes nothing."""
+        self.declare(f'run pre-merge: echo lane > "{self.lane_marker.as_posix()}"')
+        result = self.lane("pre-merge", "no-such-commit")
+        self.assertNotEqual(result.returncode, 0, self.said(result))
+        self.assertIn("does not resolve to a commit", self.said(result))
+        self.assertFalse(self.lane_marker.exists(), "a lane line ran for no commit")
+        self.assertEqual(self.lane_results(), [])
+
+
 class PrePushFlags(PrePushCase):
     """The hook runs only the gates the pushed commit's enabled list names, and in
     the profile repo refuses a lock that disagrees with features:."""
@@ -2687,6 +2999,33 @@ class TestsRangeByRef(GateCase):
         result = self.run_ref(second, first, "refs/heads/feature")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("deploy-branch", result.stdout)
+
+    def lane_roots(self) -> Path:
+        """Declares one lane line that records its run in a marker outside the repository."""
+        marker = new_marker(self, "lane-ran.out")
+        self.write(".github/test-roots", f'run pre-merge: echo ran > "{marker.as_posix()}"\n')
+        return marker
+
+    def test_a_push_to_the_deploy_branch_runs_a_lane_line(self):
+        """Intent: the pre-merge lane ticket, Done when 2. A push to the deploy branch runs
+        a lane line, as every test runs there, so a repository that pushes straight to its
+        deploy branch loses nothing."""
+        marker = self.lane_roots()
+        first, second = self.two_commits()
+        result = self.run_ref(second, first, "refs/heads/main")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(marker.exists(), "the lane command did not run: " + result.stdout)
+
+    def test_a_push_to_another_branch_leaves_a_lane_line(self):
+        """Intent: the pre-merge lane ticket, Done when 1. A push to any other branch does
+        not run a lane line, and the output names the command it left."""
+        marker = self.lane_roots()
+        first, second = self.two_commits()
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(marker.exists(), "a push off the deploy branch ran a lane line")
+        self.assertIn(f"left for the pre-merge lane: echo ran > \"{marker.as_posix()}\"",
+                      result.stdout)
 
 
 class PrePushRemoteRef(PrePushCase):
