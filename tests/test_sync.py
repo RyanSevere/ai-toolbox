@@ -5027,6 +5027,25 @@ class Rollout(unittest.TestCase):
             self.assertEqual(git("rev-parse", f"refs/heads/{branch_of(name)}", cwd=self.remotes / f"{name}.git"),
                              self.head(name), f"{name}: the first rollout's commit was not pushed")
 
+    def test_rollout_rerun_commits_under_the_subject_it_was_given(self):
+        """Intent: the rollout subject ticket, Done when. A target holding an earlier
+        rollout's unpushed commit, re-rolled with a different subject and a rendered
+        change, commits under the subject the run was given, not the earlier commit's."""
+        alpha = self.root / "alpha"
+        (alpha / "rolled.txt").write_text("as an earlier rollout left it\n", encoding="utf-8",
+                                          newline="\n")
+        git("add", "-A", cwd=alpha)
+        git("commit", "--quiet", "-m", "Sync rules: earlier", "-m",
+            f"From {MANIFEST['source']['repo']}@abc1234.", cwd=alpha)
+        before = self.head("alpha")
+
+        result = self.rollout("later")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotEqual(self.head("alpha"), before, "no new commit was made on alpha")
+        found = git("log", "-1", "--format=%s", cwd=alpha)
+        self.assertEqual(found, "Sync rules: later", f"alpha's new commit subject was {found!r}")
+
     def test_rollout_refuses_a_target_with_no_upstream(self):
         """Intent: with no upstream there is nothing to compare against, and
         unknown is not current."""
