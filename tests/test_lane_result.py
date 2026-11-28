@@ -114,7 +114,7 @@ class LaneCase(unittest.TestCase):
     def publish(self, stamp: str, text: str, sha: str | None = None, lane: bool = True) -> str:
         """Publishes a tag that holds one report.json, as a lane result or as a report."""
         sha = sha or self.sha
-        tag = f"refs/tags/gate-report/{stamp}/{sha}" + ("/pre-merge" if lane else "")
+        tag = f"refs/tags/gate-report/{stamp}/{sha}" + ("-pre-merge" if lane else "")
         blob = self.git("hash-object", "-w", "--stdin", input=text)
         tree = self.git("mktree", input=f"100644 blob {blob}\treport.json\n")
         self.git("update-ref", tag, self.git("commit-tree", tree, "-m", "result"))
@@ -256,15 +256,16 @@ class Check(LaneCase):
 class ReportLookup(LaneCase):
     def test_the_report_lookup_does_not_take_a_lane_result_for_a_report(self):
         """Characterisation: records what the report lookup does today, so it passes before
-        any production change. A lane result sits under the reports' own root, and the
-        lookup's pattern must not match it."""
+        any production change. A lane result sits under the reports' own root, beside its
+        commit's report, and the lookup's pattern must not match it."""
         pattern = gr.REPORT_REF_PATTERN.format(sha=self.sha)
         self.assertEqual(pattern, f"refs/tags/gate-report/*/{self.sha}")
         lane_tag = self.result("pass")
         self.assertEqual(self.git("ls-remote", "origin", pattern), "")
         self.assertIsNone(gr.git_report_for(self.sha, self.repo))
-        # A different stamp: git cannot hold <stamp>/<sha> and <stamp>/<sha>/pre-merge together.
-        report_tag = self.publish(OLDEST, json.dumps({"commit": self.sha, "gates": {}}),
+        # The same stamp on purpose: a report and a lane result for one commit can be
+        # published in the same second, so the two names must be able to sit side by side.
+        report_tag = self.publish(MIDDLE, json.dumps({"commit": self.sha, "gates": {}}),
                                   lane=False)
         listed = self.git("ls-remote", "origin", pattern).splitlines()
         self.assertEqual([line.split()[1] for line in listed], [report_tag])

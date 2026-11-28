@@ -2465,7 +2465,7 @@ class Lane(PrePushCase):
                               capture_output=True, text=True).stdout.split()
         found = []
         for tag in tags:
-            if not tag.endswith("/pre-merge"):
+            if not tag.endswith("-pre-merge"):
                 continue
             shown = subprocess.run(("git", "--git-dir", str(self.remote), "show",
                                     f"{tag}:report.json"), capture_output=True, text=True)
@@ -2488,7 +2488,7 @@ class Lane(PrePushCase):
         results = self.lane_results()
         self.assertEqual(len(results), 1, self.said(result))
         tag, report = results[0]
-        self.assertRegex(tag, rf"^refs/tags/gate-report/\d{{8}}-\d{{6}}/{sha}/pre-merge$")
+        self.assertRegex(tag, rf"^refs/tags/gate-report/\d{{8}}-\d{{6}}/{sha}-pre-merge$")
         self.assertEqual(report["commit"], sha)
         self.assertEqual(report["lane"], "pre-merge")
         self.assertEqual(report["status"], "pass")
