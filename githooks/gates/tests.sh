@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/tests.sh
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-11-24
+# Last Updated: 2026-11-29
 # Description: Runs each test command a repository declares with a 'run:' line
 #              in test-roots, in its gate-config config-dir, and refuses the
 #              push if any fails. Given a pushed commit, the commands run in a
@@ -67,6 +67,8 @@ fi
 
 # shellcheck source=/dev/null
 . "$(dirname "$0")/../lib/gate_config.sh"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/test_decl.sh"
 if ! config_dir="$(gate_config config-dir)"; then
   echo "REFUSED: .githooks/gate-config names no config-dir, so there is no telling where"
   echo "this repo declares its tests. Re-render it from its profile: python core/sync.py --profile . <repo> --write"
@@ -254,7 +256,7 @@ if [ -n "$tree_parent" ]; then
 $(grep -E '^[[:space:]]*link:' "$decl_file" || true)
 EOF
 fi
-commands="$(sed -n 's/^[[:space:]]*run:[[:space:]]*//p' "$decl_file" | sed 's/[[:space:]]*$//' | grep . || true)"
+commands="$(decl_commands "$decl_file" | cut -f2- || true)"
 
 if [ -z "$commands" ]; then
   if grep -qiE '^[[:space:]]*#?[[:space:]]*none:' "$decl_file"; then
