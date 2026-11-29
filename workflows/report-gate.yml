@@ -3,11 +3,14 @@
 # Path: {PROJECT_ROOT}/workflows/report-gate.yml
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-11-18
-# Description: The one CI gate the pre-push hook leaves behind. It runs no checks
-#              of its own - it establishes that the checks ran before the push,
-#              against this commit. The logic lives in the report-gate action so
-#              a deploy can require the same thing without reimplementing it.
+# Last Updated: 2026-11-29
+# Description: The CI gates the pre-push hook leaves behind. It runs no checks
+#              of its own. Its first job, check, establishes that the checks ran
+#              before the push, against this commit. The logic lives in the
+#              report-gate action so a deploy can require the same thing without
+#              reimplementing it. Its second job, pre-merge, runs on pull
+#              requests only and establishes that the head commit has a passing
+#              pre-merge lane result, where it declares a lane line.
 ################################################################################
 # ===========================================================================
 #
@@ -73,3 +76,21 @@ jobs:
       - uses: ./.github/actions/report-gate
         with:
           sha: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # A pull request into the deploy branch whose head commit declares a pre-merge lane
+  # line needs a passing lane result for that commit. Its own job, so a reader of the
+  # pull request's checks can tell "a gate failed" from "the lane has not run". It does
+  # not read again by itself once the lane passes: re-run this job.
+  pre-merge:
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      # The head commit, not the merge commit, so the declaration read is the one the
+      # lane ran from. The full history is not needed: the result is a tag on origin.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: ./.github/actions/lane-result
+        with:
+          sha: ${{ github.event.pull_request.head.sha }}
+          base: ${{ github.base_ref }}
