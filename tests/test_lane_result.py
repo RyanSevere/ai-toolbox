@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_lane_result.py
 # Created by: Ryan Severe
 # Created: 2026-11-28
-# Last Updated: 2026-11-28
+# Last Updated: 2026-11-29
 # Description: Covers the pre-merge lane check: a pull request into the deploy
 #              branch whose head commit declares a lane line reads as green only
 #              when that commit's newest lane result is a pass. Every case that
@@ -98,8 +98,12 @@ class LaneCase(unittest.TestCase):
         return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
     def git(self, *args: str, input: str | None = None) -> str:
-        return subprocess.run(("git",) + args, cwd=self.repo, capture_output=True, text=True,
-                              input=input, env=self.env(), check=False).stdout.strip()
+        # Bytes, not text: a text-mode pipe on Windows turns "\n" into "\r\n", and
+        # git mktree then keeps the carriage return in the entry's name.
+        done = subprocess.run(("git",) + args, cwd=self.repo, capture_output=True,
+                              input=None if input is None else input.encode("utf-8"),
+                              env=self.env(), check=False)
+        return done.stdout.decode("utf-8").strip()
 
     def write(self, rel: str, text: str = "x\n") -> None:
         path = self.repo / rel
