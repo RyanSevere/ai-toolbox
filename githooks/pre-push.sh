@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/pre-push.sh
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-11-20
+# Last Updated: 2026-11-29
 # Description: Runs the gates named in the pushed commit's .githooks/gates/enabled
 #              before a push, and names every gate it skips. Where gate-config
 #              names a release-tag, first checks the rendered rules are the
@@ -71,6 +71,8 @@ json_list() {
   done
   printf ']'
 }
+
+. "$(dirname "$0")/lib/report_tag.sh"
 
 enabled_at() {
   # The gate names in the enabled list as committed at $1: comments, blanks and the
@@ -341,18 +343,14 @@ publish_report() {
     "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(( $(date +%s) - hook_started ))" \
     "$skipped_json" "$changes_json" "$gates_json" > "$tmp"
 
-  blob="$(git hash-object -w "$tmp")"
-  rm -f "$tmp"
-  tree="$(printf '100644 blob %s\treport.json\n' "$blob" | git mktree)"
-  object="$(git commit-tree "$tree" -m "gate report for $commit")"
-
-  git update-ref "refs/tags/$tag" "$object"
   # The push is the thing that has to have happened, not the update-ref. A report
   # that never reached the remote is indistinguishable from one never written.
-  if ! GATE_REPORT_PUSH=1 git push --quiet "$remote_name" "refs/tags/$tag"; then
+  if ! publish_report_tag "$tag" "$tmp" "gate report for $commit" "$remote_name"; then
+    rm -f "$tmp"
     echo "pre-push: could not publish $tag. CI will refuse this push." >&2
     return 1
   fi
+  rm -f "$tmp"
 }
 
 prune_reports
