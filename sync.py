@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/sync.py
 # Created by: Ryan Severe
 # Created: 2026-09-14
-# Last Updated: 2026-11-28
+# Last Updated: 2026-11-29
 # Description: Renders the core and a profile's seeds into a consuming repository's
 #              per-tool formats and stamps each output with the source SHA.
 #              Dry-run by default; --write applies. Never writes Tier 3.
@@ -3098,8 +3098,8 @@ def rollout_target(name: str, cfg: dict, root: Path, defaults: dict, sha: str,
     for record in log.split("\x1e"):
         if not record.strip("\n"):
             continue
-        subject, _, body = record.strip("\n").partition("\x1f")
-        if not (subject.startswith("Sync rules: ") and body.startswith(prefix)):
+        commit_subject, _, commit_body = record.strip("\n").partition("\x1f")
+        if not (commit_subject.startswith("Sync rules: ") and commit_body.startswith(prefix)):
             foreign += 1
     if foreign:
         raise SyncError(f"{foreign} commit(s) ahead of its upstream that the rollout did not make; "
