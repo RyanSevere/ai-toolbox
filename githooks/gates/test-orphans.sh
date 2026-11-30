@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/test-orphans.sh
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-11-21
+# Last Updated: 2026-11-29
 # Description: Refuses a test file that no declared test root covers, and a
 #              declaration that covers nothing. Ported from
 #              workflows/test-orphans.yml, whose bash arrays are newline lists
@@ -48,6 +48,8 @@ set -u
 
 # shellcheck source=/dev/null
 . "$(dirname "$0")/../lib/gate_config.sh"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/test_decl.sh"
 if ! config_dir="$(gate_config config-dir)"; then
   echo "REFUSED: .githooks/gate-config names no config-dir, so there is no telling where"
   echo "this repo declares its test roots. Re-render it from its profile: python core/sync.py --profile . <repo> --write"
@@ -86,8 +88,11 @@ while IFS= read -r line || [ -n "$line" ]; do
   line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
   line="${line%/}"
   [ -z "$line" ] && continue
+  # Directives for the tests gate, not roots.
+  if decl_is_directive "$line"; then
+    continue
+  fi
   case "$line" in
-    run:*|parallel:*|link:*) continue ;;  # directives for the tests gate, not roots
     !*) excludes="$excludes${line#!}
 " ;;
     *) roots="$roots$line

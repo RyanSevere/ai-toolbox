@@ -1,0 +1,78 @@
+################################################################################
+# File: action.yml
+# Path: {PROJECT_ROOT}/actions/lane-result/action.yml
+# Created by: Ryan Severe
+# Created: 2026-11-29
+# Last Updated: 2026-11-29
+# Description: Requires a passing pre-merge lane result for a pull request's head
+#              commit. Used by the report-gate workflow's pre-merge job, on pull
+#              requests only. A pull request into another branch, and a head
+#              commit that declares no lane line, need no result; a head commit
+#              that declares one and has no result is refused as not run.
+################################################################################
+# ===========================================================================
+#
+#
+#            "~,
+#                *m,
+#                   *9m;
+#                       *%pg
+#                          "YRWu
+#                              *9$&w
+#                                  *R$&w
+#   ;j]@@W;                   *w,      79&&w;
+#   :|*%MT"                     7&&w,      ?78BWw
+# . ,|*       -p     ~            *R$$$gw,     '*MU@m,
+#            =W/?*%NMWgw             *T&$F ,@w;     "*4[%m,
+#              7R$$$$$$$$g          yg$$Gg$@@Hh!j ,w     "*w|j=,
+#       ..     ]K@ww[T$Fff            >*MB&&@@Hh ]hk{!!~^     "*v'
+#          '|;, *M@@&&$P                 $$&@HHH\  ` ;w,,   ,~""
+#            "|jj]]%@F"                  ]$@@H, ;*M%P)a$$C  c
+#           . :|j[M"                     ]@@HHr TfR4&$NE*,/~<'
+#             `!||j]@@@A`                ]@@Hh~ *TT"" "* ^ r  '~
+#                *ojKM"                  l@Hh~  "*|"'   /        `
+#                                        @HHkC ,;!"
+#                                       ]HHhr/|!"'
+#                                       #Hhr!||"
+#                             ,@r       hkr!||'
+#                                      [k{|!"
+#                                     (r!!"        r
+#                                     !!"        r
+#                                      ";      /
+#                                             '
+#                                            '
+# ===========================================================================
+
+
+name: Pre-merge lane result check
+description: Require a passing pre-merge lane result bound to the pull request's head commit
+
+inputs:
+  sha:
+    description: The pull request's head commit, which the lane result must be bound to
+    required: true
+  base:
+    description: The pull request's base branch; only a pull request into the deploy branch needs a result
+    required: true
+  gate-config:
+    description: The rendered gate-config, which names the deploy branch and the folder holding test-roots
+    required: false
+    default: .githooks/gate-config
+
+runs:
+  using: composite
+  steps:
+    # Values reach shell only through env. A ${{ }} inside run: is pasted into the
+    # script text, which is how data becomes code.
+    - name: The head commit's newest lane result must be a pass
+      shell: bash
+      env:
+        SHA: ${{ inputs.sha }}
+        BASE: ${{ inputs.base }}
+        GATE_CONFIG: ${{ inputs.gate-config }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/lane_result.py" \
+          --sha "$SHA" \
+          --base "$BASE" \
+          --gate-config "$GATE_CONFIG"

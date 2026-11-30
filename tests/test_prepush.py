@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_prepush.py
 # Created by: Claude Code (Opus 5.5), for Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-20
+# Last Updated: 2026-11-30
 # Description: Tests for githooks/pre-push.sh helpers that build the gate
 #              report. json_escape must turn any gate detail into a valid JSON
 #              string body: coloured test output once made report.json
@@ -59,6 +59,8 @@ import unittest
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent.parent / "githooks" / "pre-push.sh"
+# json_escape lives in the library the hook and the lane command both publish through.
+LIBRARY = HOOK.parent / "lib" / "report_tag.sh"
 ESC = "\x1b"
 
 SH = shutil.which("sh") or next(
@@ -68,11 +70,11 @@ SH = shutil.which("sh") or next(
 
 
 def json_escape(text: str) -> str:
-    """Pipe text through the hook's own json_escape function and return its output."""
-    source = HOOK.read_text(encoding="utf-8")
+    """Pipe text through the shared library's json_escape function and return its output."""
+    source = LIBRARY.read_text(encoding="utf-8")
     match = re.search(r"^json_escape\(\) \{\n.*?^\}\n", source, re.S | re.M)
     if match is None:
-        raise AssertionError(f"no json_escape function in {HOOK}")
+        raise AssertionError(f"no json_escape function in {LIBRARY}")
     # Run from a file, not `sh -c`: on Windows the argument quoting eats backslashes.
     with tempfile.TemporaryDirectory() as folder:
         script = Path(folder) / "escape.sh"

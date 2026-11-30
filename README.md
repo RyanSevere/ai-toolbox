@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/README.md
 # Created by: Ryan Severe
 # Created: 2026-11-08
-# Last Updated: 2026-11-21
+# Last Updated: 2026-11-29
 # Description: The front page of the ai-toolbox repository - what it is for,
 #              how to start a profile, how to ask for a change, a map of the
 #              repository, and how to install and test it. The design material
@@ -229,6 +229,44 @@ checkout, as a directory junction on Windows under Git Bash and a symlink
 elsewhere; nothing is copied, and removing the checkout leaves the folder
 alone. A path that is missing, absolute, contains `..` or is tracked in the
 pushed commit is refused before anything runs.
+
+### A suite that runs once per pull request
+
+A suite too slow to run on every push, such as an end-to-end suite that nearly
+any change can break, goes in the pre-merge lane. Declare it with a
+`run pre-merge:` line in `.github/test-roots`, beside the plain `run:` lines:
+
+```
+run: npm test --prefix api
+run pre-merge: npm run e2e
+```
+
+A push to a branch other than the deploy branch runs the plain line and leaves
+the lane line, and the gate's output names it as `left for the pre-merge lane:`
+followed by the command. A push to the deploy branch runs every line. A `run`
+line with any other word before its colon is refused before anything runs.
+
+Run the lane for a commit from the repository's root, with the commit and the
+remote both optional (`HEAD` and `origin`):
+
+```
+sh .githooks/lane pre-merge [<commit>] [<remote>]
+```
+
+It runs only the lane's lines, in a temporary checkout of that commit, and
+publishes the result to the remote as the tag
+`gate-report/<UTC stamp>/<commit>-pre-merge`. The tag holds a `report.json`
+with the commit, the time, `status` (`pass` or `fail`), the seconds the run
+took and the gate's output. A failed run is published too, so the check can tell
+a failure from a lane that has not run. A commit that declares no lane line
+publishes nothing, and says so.
+
+A pull request into the deploy branch needs a passing lane result for its head
+commit, when that commit declares a lane line. The report workflow's
+`pre-merge` job reads it, and a missing result reads as not run, never as a
+pass. A result counts for its own commit only, so a new head commit needs the
+lane run again. The job does not read again by itself once the lane passes: re-run
+the failed job.
 
 ## Contributing
 
