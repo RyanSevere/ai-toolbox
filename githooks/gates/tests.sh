@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/tests.sh
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-11-24
+# Last Updated: 2026-11-29
 # Description: Runs each test command a repository declares with a 'run:' line
 #              in test-roots, in its gate-config config-dir, and refuses the
 #              push if any fails. Given a pushed commit, the commands run in a
@@ -16,6 +16,10 @@
 #              once - opt-in, because suites that share a port or a database
 #              would collide. 'yes' means one per CPU, at most 16, a positive integer
 #              means that many, 'no' means serial; anything else is refused.
+#              A 'run pre-merge:' line is the pre-merge lane's: a push leaves it
+#              and names it, except a push to the deploy branch, which runs it;
+#              TESTS_LANE=pre-merge runs only those lines. A 'run' line with any
+#              other word before its colon is refused before anything runs.
 ################################################################################
 # ===========================================================================
 #
@@ -67,6 +71,8 @@ fi
 
 # shellcheck source=/dev/null
 . "$(dirname "$0")/../lib/gate_config.sh"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/test_decl.sh"
 if ! config_dir="$(gate_config config-dir)"; then
   echo "REFUSED: .githooks/gate-config names no config-dir, so there is no telling where"
   echo "this repo declares its tests. Re-render it from its profile: python core/sync.py --profile . <repo> --write"
@@ -80,6 +86,19 @@ tail_lines=40
 PUSH_LOCAL_SHA="${1:-}"
 PUSH_REMOTE_SHA="${2:-}"
 
+# Which lane to run. Read once and unset, as the ref is below: a declared command that
+# runs this gate again must not inherit lane mode. Unset means a push's own set.
+tests_lane="${TESTS_LANE:-}"
+unset TESTS_LANE
+case "$tests_lane" in
+  ''|pre-merge) ;;
+  *)
+    echo "REFUSED: unknown lane '$tests_lane'. The only lane is 'pre-merge'."
+    exit 1
+    ;;
+esac
+on_deploy_branch=0
+
 # Targeted on branches, where work collects; everything on the deploy branch. The hook
 # names the ref being pushed. Without it (the gate run by hand) the range is as given.
 # An unknown is never a narrower selection: every failure below exports an empty range.
@@ -91,6 +110,7 @@ if [ -n "${PUSH_REMOTE_REF:-}" ]; then
   fi
   range_remote="${3:-origin}"
   if [ "$PUSH_REMOTE_REF" = "refs/heads/$deploy_branch" ]; then
+    on_deploy_branch=1
     PUSH_REMOTE_SHA=""
     echo "range: none (deploy branch $deploy_branch, so every test runs)"
   else
@@ -254,9 +274,37 @@ if [ -n "$tree_parent" ]; then
 $(grep -E '^[[:space:]]*link:' "$decl_file" || true)
 EOF
 fi
-commands="$(sed -n 's/^[[:space:]]*run:[[:space:]]*//p' "$decl_file" | sed 's/[[:space:]]*$//' | grep . || true)"
+# A 'run' line the reader cannot use is refused before any command starts: a line the
+# gate cannot read never decides what runs.
+if ! records="$(decl_commands "$decl_file")"; then
+  printf '%s\n' "$records" | grep -v "$(printf '\t')" || true
+  exit 1
+fi
 
-if [ -z "$commands" ]; then
+# Which commands this run takes. A plain line always runs, except in lane mode, which
+# runs the lane's lines and nothing else. A lane line runs on a push to the deploy
+# branch, as every test does there, and otherwise is named and left for the lane.
+commands=""
+tab="$(printf '\t')"
+while IFS="$tab" read -r record_lane record_cmd; do
+  [ -n "$record_lane" ] || continue
+  if [ "$record_lane" = "pre-merge" ]; then
+    if [ -n "$tests_lane" ] || [ "$on_deploy_branch" -eq 1 ]; then
+      commands="$commands$record_cmd
+"
+    else
+      echo "left for the pre-merge lane: $record_cmd"
+    fi
+  elif [ -z "$tests_lane" ]; then
+    commands="$commands$record_cmd
+"
+  fi
+done <<EOF
+$records
+EOF
+commands="$(printf '%s' "$commands" | grep . || true)"
+
+if [ -z "$records" ]; then
   if grep -qiE '^[[:space:]]*#?[[:space:]]*none:' "$decl_file"; then
     echo "$decl declares no tests deliberately. Nothing to run."
     exit 0
@@ -265,6 +313,16 @@ if [ -z "$commands" ]; then
   echo "Add one 'run: <command>' line per suite, run from the repository root."
   echo "A suite nothing runs is a claim of coverage that nobody checks."
   exit 1
+fi
+
+# Every command was left for the lane, or the lane declares none: nothing to run here.
+if [ -z "$commands" ]; then
+  if [ -n "$tests_lane" ]; then
+    echo "$decl declares no pre-merge lane command. Nothing to run."
+  else
+    echo "Every declared test command is left for the pre-merge lane. Nothing to run."
+  fi
+  exit 0
 fi
 
 # How many commands may run at once. A line the gate cannot read never decides how

@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/README.md
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-16
+# Last Updated: 2026-11-29
 # Description: One line for each generic gate the core ships. The contract a gate
 #              meets is in ../README.md.
 ################################################################################
@@ -59,7 +59,7 @@ Each is a script in this folder, and each reads only the repository it runs in.
 - `shellcheck`: refuses a push that adds a ShellCheck finding the baseline does not already hold.
 - `test-orphans`: refuses a test file no declared test root covers, and a root that covers nothing.
 - `test-provenance`: reports an edited assertion beside a source change; never blocks.
-- `tests`: runs each test command the repository declares in `test-roots`.
+- `tests`: runs each test command the repository declares in `test-roots`. A `run:` line runs on every push. A `run pre-merge:` line is the pre-merge lane's: a push to a branch other than the deploy branch leaves it and names it as `left for the pre-merge lane:`, and a push to the deploy branch runs it. `sh .githooks/lane pre-merge` runs only the lane's lines for a commit and publishes the result as a `gate-report/<stamp>/<commit>-pre-merge` tag. A pull request into the deploy branch needs a passing result for its head commit, and the check is re-run by hand after the lane passes. A `run` line with any other word before its colon is refused before anything runs.
 - `typecheck`: refuses TypeScript no tsconfig covers, then type-checks each project.
 
 A profile adds gates of its own under `seeds/githooks/gates/`, and switches each

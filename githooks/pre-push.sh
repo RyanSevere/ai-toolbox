@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/pre-push.sh
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-11-20
+# Last Updated: 2026-11-30
 # Description: Runs the gates named in the pushed commit's .githooks/gates/enabled
 #              before a push, and names every gate it skips. Where gate-config
 #              names a release-tag, first checks the rendered rules are the
@@ -50,27 +50,7 @@ fi
 # rendered list, so absence here is a target, not a default.
 consent_script="$(gate_config consent-check)" || consent_script=""
 
-# A gate's detail as a JSON string body. Colour sequences (ESC [ ... letter) are removed
-# whole, then every control character JSON forbids raw is dropped, after newlines become
-# spaces: coloured test output once made report.json invalid, so CI showed a parse error
-# in place of the gates' findings.
-json_escape() {
-  je_esc="$(printf '\033')"
-  sed -e "s/${je_esc}\[[0-9;]*[A-Za-z]//g" -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' \
-    | tr '\n' ' ' | tr -d '\000-\037'
-}
-
-json_list() {
-  # Lines on stdin as a JSON array of strings.
-  jl_first=1
-  printf '['
-  while IFS= read -r jl_item; do
-    [ "$jl_first" -eq 1 ] || printf ', '
-    jl_first=0
-    printf '"%s"' "$(printf '%s' "$jl_item" | json_escape)"
-  done
-  printf ']'
-}
+. "$(dirname "$0")/lib/report_tag.sh"
 
 enabled_at() {
   # The gate names in the enabled list as committed at $1: comments, blanks and the
@@ -341,18 +321,14 @@ publish_report() {
     "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(( $(date +%s) - hook_started ))" \
     "$skipped_json" "$changes_json" "$gates_json" > "$tmp"
 
-  blob="$(git hash-object -w "$tmp")"
-  rm -f "$tmp"
-  tree="$(printf '100644 blob %s\treport.json\n' "$blob" | git mktree)"
-  object="$(git commit-tree "$tree" -m "gate report for $commit")"
-
-  git update-ref "refs/tags/$tag" "$object"
   # The push is the thing that has to have happened, not the update-ref. A report
   # that never reached the remote is indistinguishable from one never written.
-  if ! GATE_REPORT_PUSH=1 git push --quiet "$remote_name" "refs/tags/$tag"; then
+  if ! publish_report_tag "$tag" "$tmp" "gate report for $commit" "$remote_name"; then
+    rm -f "$tmp"
     echo "pre-push: could not publish $tag. CI will refuse this push." >&2
     return 1
   fi
+  rm -f "$tmp"
 }
 
 prune_reports
