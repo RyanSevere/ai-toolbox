@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_spec_gate.py
 # Created by: Ryan Severe
 # Created: 2026-11-06
-# Last Updated: 2026-11-08
+# Last Updated: 2026-12-02
 # Description: The spec gate skill's checker. A spec - a ticket body or a factory
 #              SPEC.md - passes only in the spec format, every broken rule is
 #              named, and a spec that could not be read is never reported as a pass.
@@ -109,7 +109,10 @@ The lookup turns out to have callers that rely on the zero.
 None.
 """
 
-TICKET = ("**Severity:** Medium. A failed lookup reads as a healthy zero.\n\n" + SPEC
+TICKET = ("**Severity:** Medium. A failed lookup reads as a healthy zero.\n\n"
+          + SPEC.replace("## Done when\n",
+                         "## Steps\n\n- [ ] `report.py`: make `count` raise on a failed lookup\n\n"
+                         "## Done when\n")
           + "\n**Found** 2026-11-06, while reading the report.\n")
 
 CATEGORIES = ("Empty or missing", "Boundary values", "Malformed or wrong type",
@@ -330,6 +333,61 @@ class Refusals(unittest.TestCase):
         self.assertIn("found", rules(TICKET.replace("**Found** 2026-11-06, ", "**Found** "),
                                      "ticket"))
         self.assertIn("found", rules(TICKET.split("\n**Found**")[0] + "\n", "ticket"))
+
+
+class TicketSteps(unittest.TestCase):
+    """Intent: the Steps rule ticket - in ticket mode a body that passes the gate also
+    carries the `## Steps` checklist a refined ticket needs, and spec mode has no such
+    rule."""
+
+    ITEM = "- [ ] `report.py`: make `count` raise on a failed lookup\n"
+
+    def with_steps(self, replacement: str) -> str:
+        """The ticket with the Steps section's one item line replaced by the given text."""
+        self.assertIn(self.ITEM, TICKET)
+        return TICKET.replace(self.ITEM, replacement)
+
+    def test_ticket_mode_requires_a_steps_section(self):
+        """Intent: the Steps rule ticket - a ticket body with no `## Steps` is refused
+        with missing-section."""
+        found = refusals(without_section(TICKET, "Steps"), "ticket")
+        self.assertIn(("missing-section", "Steps"), found)
+
+    def test_a_steps_section_with_no_checkbox_is_refused(self):
+        """Intent: the Steps rule ticket - plain bullets and numbered lines hold no
+        checkbox item, so the section is refused with steps-checklist."""
+        for name, line in (("bullet", "- Write the test\n"), ("numbered", "1. Write the test\n")):
+            with self.subTest(form=name):
+                text = self.with_steps(line)
+                self.assertIn("steps-checklist", rules(text, "ticket"))
+                self.assertNotIn(("missing-section", "Steps"), refusals(text, "ticket"))
+
+    def test_an_empty_steps_section_is_refused(self):
+        """Intent: the Steps rule ticket - a `## Steps` heading with no text is refused
+        by the existing empty-section rule."""
+        found = refusals(self.with_steps(""), "ticket")
+        self.assertIn(("empty-section", "Steps"), found)
+
+    def test_a_steps_section_given_twice_is_refused(self):
+        """Intent: the Steps rule ticket - two `## Steps` sections are refused by the
+        existing duplicate-section rule."""
+        text = TICKET.replace("## Done when\n", "## Steps\n\n- [ ] Run the tests\n\n## Done when\n")
+        self.assertIn(("duplicate-section", "Steps"), refusals(text, "ticket"))
+
+    def test_a_checked_item_counts(self):
+        """Intent: the Steps rule ticket - a checked `- [x]` item counts as a checkbox
+        item. Passes before the gate checks Steps; it guards the boundary so the new rule
+        does not refuse a checked item."""
+        text = self.with_steps("- [x] `report.py`: make `count` raise on a failed lookup\n")
+        self.assertEqual(refusals(text, "ticket"), [])
+
+    def test_spec_mode_does_not_require_steps(self):
+        """Intent: the Steps rule ticket - spec mode is unchanged. Passes before the gate
+        checks Steps; it pins that a spec with no `## Steps`, or with plain bullets under
+        it, still passes."""
+        self.assertEqual(refusals(SPEC), [])
+        text = SPEC.replace("## Done when\n", "## Steps\n\n- Write the test\n\n## Done when\n")
+        self.assertEqual(refusals(text), [])
 
 
 class FoundNote(unittest.TestCase):
