@@ -34,6 +34,7 @@ Required sections, as `##` headings, each once:
 | `## Decided` | The design, ruled. Nothing here is open. `## Fix` is accepted instead |
 | `## Touches` | Every file the change edits or adds, with its functions and one line on the change. Nothing outside it may change. There is at least one top-level bullet, and each starts with exactly one backticked path, then prose: ``- `report.py`: `count`, raises on a failed lookup`` |
 | `## Edge cases` | One line per category below |
+| `## Steps` | Tickets only. An ordered `- [ ]` checklist of the work, naming the files and functions. At least one item |
 | `## Done when` | Each item an outcome with `Checked by:` and the test or gate that proves it |
 | `## Verify` | Which tests fail before the change and pass after it |
 | `## Verification class` | Exactly `gated` or `needs-live-host` |
@@ -42,11 +43,13 @@ Required sections, as `##` headings, each once:
 | `## Open questions` | Exactly `None.` |
 | **Found** | Tickets only. A date and where. The note leads with the date - `**Found:** 2026-11-08, ...` or `**Found** 2026-11-08, ...` - and closes the body; a line that only starts with the word "Found" is section content and is checked |
 
-Other sections - `## Steps`, `## Design` - are allowed and not checked.
+Other sections, such as `## Design`, are allowed and not checked. In spec mode `## Steps`
+is one of them.
 
-Ticket mode is a body convention, not a tracker feature: it adds two required parts to
-the format above, a **Severity** first line and a dated **Found** note. The checker
-takes the mode as `--mode ticket` or `--mode spec`, and never guesses it from the body.
+Ticket mode is a body convention, not a tracker feature: it adds three required parts
+to the format above, a **Severity** first line, a `## Steps` checklist and a dated
+**Found** note. The checker takes the mode as `--mode ticket` or `--mode spec`, and never
+guesses it from the body.
 
 The edge-case categories, each a case with its expected result, or `N/A:` and why:
 
@@ -78,7 +81,9 @@ The rules: `missing-section`, `duplicate-section`, `empty-section`, `placeholder
 (`TBD`, `TODO`, a bare `?` or `...`, outside backticks), `problem-pointer`,
 `touches-format` (a top-level `## Touches` bullet that does not start with exactly one
 backticked path, or a section with no top-level bullet at all), `done-when-unchecked`, `edge-case-missing`, `edge-case-no-reason`,
-`verification-class`, `open-questions`, and in ticket mode `severity` and `found`.
+`verification-class`, `open-questions`, and in ticket mode `severity`, `found` and
+`steps-checklist` (a `## Steps` section with no `- [ ]` item). In ticket mode `## Steps` is
+also a required section, so the first three rules apply to it.
 
 ## Before marking a ticket ready for an agent
 

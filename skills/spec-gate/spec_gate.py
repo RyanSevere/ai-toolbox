@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/skills/spec-gate/spec_gate.py
 # Created by: Ryan Severe
 # Created: 2026-11-06
-# Last Updated: 2026-11-08
+# Last Updated: 2026-12-02
 # Description: Refuses a spec - a ticket body or a factory SPEC.md - that is not in
 #              the spec format, naming every rule it breaks. Exit 0 passes, 1
 #              refuses, 2 could not check.
@@ -56,6 +56,7 @@ OK, REFUSED, UNCHECKED = 0, 1, 2
 
 REQUIRED = ("Problem", "Decided", "Touches", "Edge cases", "Done when", "Verify",
             "Verification class", "Escalate when", "Out of scope", "Open questions")
+TICKET_REQUIRED = ("Steps",)
 ALIASES = {"fix": "Decided"}
 
 CATEGORIES = ("Empty or missing", "Boundary values", "Malformed or wrong type",
@@ -69,6 +70,7 @@ DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 POINTER = re.compile(r"[\w.\-]*[./][\w./\-]*:\d+")
 ITEM = re.compile(r"^(?:[-*]|\d+\.)\s+(?:\[[ xX]\]\s+)?")
 CODE_SPAN = re.compile(r"`[^`]*`")
+CHECKBOX = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+\S", re.M)
 BULLET = re.compile(r"^(?:[-*]|\d+\.)(?:\s+(?:\[[ xX]\]\s+)?|$)")
 LEADING_PATH = re.compile(r"`[^`\s]+`")
 PATH_JOINERS = " \t,;&/+"
@@ -77,7 +79,8 @@ PLACEHOLDER_LINE = ("?", "...", "\u2026")
 
 
 def sections(text: str) -> tuple[dict[str, list[str]], list[str]]:
-    """Each required section's bodies, in the order given, and the Found note's lines.
+    """The bodies of the required sections and of the sections ticket mode also requires,
+    each in the order given, and the Found note's lines.
 
     A section runs to the next `##` heading, or to a Found note, which closes a ticket
     body. A Found note leads with its date; a line that only starts with the word is
@@ -92,7 +95,7 @@ def sections(text: str) -> tuple[dict[str, list[str]], list[str]]:
         if heading:
             title = heading.group(1)
             name = ALIASES.get(title.casefold()) or next(
-                (r for r in REQUIRED if r.casefold() == title.casefold()), None)
+                (r for r in REQUIRED + TICKET_REQUIRED if r.casefold() == title.casefold()), None)
             in_found = title.casefold() == "found"
             current = None
             if name:
@@ -190,6 +193,8 @@ def content(name: str, body: str) -> list[tuple[str, str]]:
         return touches_format(body)
     if name == "Edge cases":
         return edge_cases(body)
+    if name == "Steps" and not CHECKBOX.search(body):
+        return [("steps-checklist", "Steps has no `- [ ]` item")]
     if name == "Verification class" and body.strip().strip("`") not in CLASSES:
         return [("verification-class", f"reads {body.strip()!r}, not one of {', '.join(CLASSES)}")]
     if name == "Open questions" and body.strip() != "None.":
@@ -211,7 +216,7 @@ def check(text: str, mode: str) -> list[tuple[str, str]]:
             out.append(("severity", "no Severity line"))
         if not DATE.search("\n".join(notes)):
             out.append(("found", "no Found note with an ISO date"))
-    for name in REQUIRED:
+    for name in REQUIRED + TICKET_REQUIRED if mode == "ticket" else REQUIRED:
         bodies = found.get(name)
         if not bodies:
             out.append(("missing-section", name))
@@ -232,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
                                                  "format. Exit 0 passes, 1 refuses, 2 could "
                                                  "not check.")
     parser.add_argument("--mode", required=True, choices=MODES,
-                        help="ticket requires Severity and Found; spec does not")
+                        help="ticket requires Severity, Found and a Steps checklist; spec does not")
     parser.add_argument("path", type=Path)
     args = parser.parse_args(argv)
     try:
