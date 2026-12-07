@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/tests.sh
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-11-29
+# Last Updated: 2026-12-07
 # Description: Runs each test command a repository declares with a 'run:' line
 #              in test-roots, in its gate-config config-dir, and refuses the
 #              push if any fails. Given a pushed commit, the commands run in a
@@ -20,6 +20,10 @@
 #              and names it, except a push to the deploy branch, which runs it;
 #              TESTS_LANE=pre-merge runs only those lines. A 'run' line with any
 #              other word before its colon is refused before anything runs.
+#              On a push to an existing branch other than the deploy branch, the
+#              suites see the push's own range only when the newest local report
+#              for the remote tip shows the tests gate passed; otherwise the range
+#              widens to the merge-base with the deploy branch.
 ################################################################################
 # ===========================================================================
 #
@@ -64,13 +68,64 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
 
 # shellcheck source=/dev/null
 . "$(dirname "$0")/../lib/rendered_only.sh"
-if rendered_only "${1:-}" "${2:-}"; then
-  echo "skipped: every file in ${2}..${1} is rendered output, which this repo's tests do not read"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/gate_config.sh"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/report_tag.sh"
+
+# A push to an existing branch that is not the deploy branch is judged on its own delta
+# only when the earlier push of that branch passed these tests. A failure published by one
+# push must still be seen by the next: the shard runner and the host's check read one
+# range and one report, so a narrow range after a failed push would let the failed suite
+# drop out and the head read as passing. So the newest local report for the remote tip is
+# read (local tags only, no network call), and anything but a pass - a failure, no report,
+# a report that cannot be read, no tests entry - widens the range to the merge-base with
+# the deploy branch, as a new branch's is. The choice is made here, once, ahead of the
+# rendered-only skip, so the skip judges the range the suites will see. With no merge
+# base there is nothing to judge: the skip does not apply and every test runs. A deploy
+# branch that cannot be read here is not refused here; the refusal below stays where it is.
+range_remote="${3:-origin}"
+range_widen=0
+range_base=""
+range_line=""
+if [ -n "${PUSH_REMOTE_REF:-}" ] && early_deploy="$(gate_config deploy-branch)" \
+    && [ "$PUSH_REMOTE_REF" != "refs/heads/$early_deploy" ]; then
+  case "${2:-}" in
+    *[!0]*)
+      earlier="$(newest_report_tests_status "${2:-}")"
+      case "$earlier" in
+        pass)
+          range_line="range: as pushed (existing branch, the earlier push's tests passed)"
+          ;;
+        *)
+          range_widen=1
+          case "$earlier" in
+            fail) range_why="tests failed" ;;
+            none) range_why="no local report" ;;
+            no-tests) range_why="no tests result" ;;
+            other) range_why="its tests status was neither pass nor fail" ;;
+            *) range_why="the report could not be read" ;;
+          esac
+          if range_base="$(git merge-base "${1:-}" "refs/remotes/$range_remote/$early_deploy" 2>/dev/null)" \
+              && [ -n "$range_base" ]; then
+            range_line="range: merge-base with $range_remote/$early_deploy (existing branch, $range_why)"
+          else
+            range_base=""
+            range_line="range: none (existing branch, $range_why, no merge base with $range_remote/$early_deploy, so every test runs)"
+          fi
+          ;;
+      esac
+      ;;
+  esac
+fi
+
+skip_from="${2:-}"
+[ "$range_widen" -eq 0 ] || skip_from="$range_base"
+if rendered_only "${1:-}" "$skip_from"; then
+  echo "skipped: every file in ${skip_from}..${1} is rendered output, which this repo's tests do not read"
   exit 0
 fi
 
-# shellcheck source=/dev/null
-. "$(dirname "$0")/../lib/gate_config.sh"
 # shellcheck source=/dev/null
 . "$(dirname "$0")/../lib/test_decl.sh"
 if ! config_dir="$(gate_config config-dir)"; then
@@ -102,13 +157,14 @@ on_deploy_branch=0
 # Targeted on branches, where work collects; everything on the deploy branch. The hook
 # names the ref being pushed. Without it (the gate run by hand) the range is as given.
 # An unknown is never a narrower selection: every failure below exports an empty range.
+# On an existing branch the range is the push's own delta only when the earlier push
+# passed; the choice was made above, before the rendered-only skip, and is applied here.
 if [ -n "${PUSH_REMOTE_REF:-}" ]; then
   if ! deploy_branch="$(gate_config deploy-branch)"; then
     echo "REFUSED: .githooks/gate-config names no deploy-branch, so there is no telling which"
     echo "push runs the whole suite. Re-render it from its profile: python core/sync.py --profile . <repo> --write"
     exit 1
   fi
-  range_remote="${3:-origin}"
   if [ "$PUSH_REMOTE_REF" = "refs/heads/$deploy_branch" ]; then
     on_deploy_branch=1
     PUSH_REMOTE_SHA=""
@@ -116,7 +172,8 @@ if [ -n "${PUSH_REMOTE_REF:-}" ]; then
   else
     case "$PUSH_REMOTE_SHA" in
       *[!0]*)
-        echo "range: as pushed (existing branch)"
+        [ "$range_widen" -eq 0 ] || PUSH_REMOTE_SHA="$range_base"
+        echo "$range_line"
         ;;
       *)
         if PUSH_REMOTE_SHA="$(git merge-base "$PUSH_LOCAL_SHA" "refs/remotes/$range_remote/$deploy_branch" 2>/dev/null)" \
