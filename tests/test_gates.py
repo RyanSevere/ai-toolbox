@@ -3301,7 +3301,7 @@ class PrePushRangeAfterFailure(PrePushCase):
             '  say "suite: a.txt is not in the range"',
             '  exit 0',
             'fi',
-            'if [ "$(cat a.txt)" = good ]; then',
+            'if grep -q "^good" a.txt; then',
             '  say "suite: a.txt is good"',
             '  exit 0',
             'fi',
@@ -3349,7 +3349,9 @@ class PrePushRangeAfterFailure(PrePushCase):
         a push after that passing push runs only what its own range selects. The report the
         hook itself wrote for the fixing push is read as a pass."""
         c1 = self.failing_push()
-        self.write("a.txt", "good\n")
+        # Not the base's own text: a file put back exactly as the merge base holds it has no
+        # net change in the widened range, and the suite would rightly leave it unchecked.
+        self.write("a.txt", "good again\n")
         c2 = self.commit("fix a")
         result = self.push(c2, "feature", c1)
         self.assertEqual(result.returncode, 0, result.stderr)
