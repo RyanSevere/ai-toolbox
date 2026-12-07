@@ -69,6 +69,16 @@ someone thought to list."
   which ones passed against the code as it was before the change.
 <!-- end -->
 - **Flag any production change that made a weak test pass.**
+- **Judge what each new test costs, on four checks.** Three are read from the
+  diff: cases that differ only in data and are not in one table; a timeout, a
+  sleep or a minimum interval waited out at its production value; and a test
+  that starts a process or builds a repository with no `Process:` line saying
+  why. The fourth is a search in the repository for an existing test of the
+  same behaviour - the same entry point, kind of input and expected outcome -
+  in the test file of the module under test, and by the name of the function
+  or command under test. Report a search that could not run as not done, never
+  as "none found". A finding about cost never argues for dropping a
+  failure-path test.
 - **Cite the intent source each judgement was made against,** or say there is
   none. Give each citation as a path, a line and a quote: the file's
   repository-relative path, the 1-based line number, and text copied exactly
