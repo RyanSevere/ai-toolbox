@@ -3532,7 +3532,6 @@ class PrePushRangeAfterFailure(PrePushCase):
         self.assertEqual(tests["status"], "fail", tests)
 
 
-# The base classes hold no test of their own and must not run as cases.
 class TestsAddedClassNotice(GateCase):
     """ai-toolbox#268: the tests gate carries the shard runner's notice of the test classes a
     push added outside the map, and the notice only warns. The suite here is the real shard
@@ -3578,6 +3577,7 @@ class TestsAddedClassNotice(GateCase):
         self.assertIn("declared test command(s) passed", result.stdout)
 
 
+# The base classes hold no test of their own and must not run as cases.
 del GateCase, PrePushCase
 
 
