@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-28
+# Last Updated: 2026-12-07
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -2896,6 +2896,62 @@ class TestsRangeByRef(GateCase):
         self.write("b.txt")
         return first, self.commit()
 
+    def plumbing(self, *args: str, data: str = "") -> str:
+        """A git call that takes stdin as bytes and fails the test loudly when it fails."""
+        done = subprocess.run(("git",) + args, cwd=self.repo, input=data.encode("utf-8"),
+                              capture_output=True, check=False)
+        if done.returncode != 0:
+            self.fail(f"git {' '.join(args)} failed: {done.stderr.decode('utf-8', 'replace')}")
+        return done.stdout.decode("utf-8").strip()
+
+    def seed_report(self, commit, gates=None, *, stamp="20260101-000000", suffix="",
+                    raw=None, lane=False, no_file=False) -> str:
+        """Creates the local tag gate-report/<stamp>/<commit><suffix> and returns its name.
+        gates maps a gate name to a status, or to a (status, detail) pair, in the order
+        given. raw is the file's whole text. lane writes a lane result's shape, with gates
+        read as its status. no_file leaves report.json out of the tag's tree."""
+        if lane:
+            suffix = suffix or "-pre-merge"
+            text = json.dumps({"commit": commit, "lane": "pre-merge", "generated": "2026-01-01T00:00:00Z",
+                               "seconds": 1, "status": gates or "pass", "detail": "lane output"},
+                              indent=2) + "\n"
+        elif no_file:
+            text = "not a report\n"
+        elif raw is not None:
+            text = raw
+        else:
+            lines = []
+            for name, spec in (gates or {}).items():
+                status, detail = (spec, "ok") if isinstance(spec, str) else spec
+                lines.append(f'    {json.dumps(name)}: {{"status": {json.dumps(status)}, '
+                             f'"seconds": 1, "detail": {json.dumps(detail)}}}')
+            text = ('{\n  "commit": %s,\n  "generated": "2026-01-01T00:00:00Z",\n  "seconds": 3,\n'
+                    '  "skipped": [],\n  "flag_changes": [],\n  "gates": {\n%s\n  }\n}\n'
+                    % (json.dumps(commit), ",\n".join(lines)))
+        blob = self.plumbing("hash-object", "-w", "--stdin", data=text)
+        file_name = "notes.txt" if no_file else "report.json"
+        tree = self.plumbing("mktree", data=f"100644 blob {blob}\t{file_name}\n")
+        made = self.plumbing("commit-tree", tree, "-m", "report")
+        tag = f"gate-report/{stamp}/{commit}{suffix}"
+        self.plumbing("update-ref", f"refs/tags/{tag}", made)
+        return tag
+
+    def three_commits(self):
+        base = self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        self.write("b.txt")
+        first = self.commit()
+        self.write("c.txt")
+        return base, first, self.commit()
+
+    def assert_took(self, result, want: str, *fragments: str) -> None:
+        """The suites saw the range want, and the range line holds each fragment."""
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.seen_range(), want)
+        line = self.range_line(result)
+        for fragment in fragments:
+            self.assertIn(fragment, line)
+
     def test_a_push_to_the_deploy_branch_exports_an_empty_remote_sha(self):
         """Intent: the deploy branch runs the full suite, so a selecting suite gets no range."""
         first, second = self.two_commits()
@@ -2960,6 +3016,7 @@ class TestsRangeByRef(GateCase):
     def test_an_existing_branch_keeps_its_remote_sha(self):
         """Intent: a later push to a branch is targeted at what it adds, as before."""
         first, second = self.two_commits()
+        self.seed_report(first, {"tests": "pass"})
         result = self.run_ref(second, first, "refs/heads/feature")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.seen_range(), f"{first}..{second}")
@@ -2968,6 +3025,7 @@ class TestsRangeByRef(GateCase):
     def test_a_ref_outside_heads_is_not_the_deploy_branch(self):
         """Intent: only refs/heads/<deploy-branch> triggers the full suite."""
         first, second = self.two_commits()
+        self.seed_report(first, {"tests": "pass"})
         result = self.run_ref(second, first, "refs/tags/main")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.seen_range(), f"{first}..{second}")
@@ -3027,6 +3085,183 @@ class TestsRangeByRef(GateCase):
         self.assertIn(f"left for the pre-merge lane: echo ran > \"{marker.as_posix()}\"",
                       result.stdout)
 
+    def test_a_failed_earlier_push_widens_the_range(self):
+        """Intent: the range ticket, Decided. When the newest local report for the remote
+        tip shows the tests gate failed, the range widens to the merge-base with the deploy
+        branch, so the next push sees the files the failed push changed."""
+        base, first, second = self.three_commits()
+        self.seed_report(first, {"tests": "fail"})
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}", "merge-base with origin/main", "tests failed")
+
+    def test_a_passing_earlier_push_keeps_the_range_as_pushed(self):
+        """Intent: the range ticket, Done when 2. After a passing push the range stays as
+        pushed, and the line says why."""
+        _, first, second = self.three_commits()
+        self.seed_report(first, {"tests": "pass"})
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{first}..{second}", "as pushed", "tests passed")
+
+    def test_no_local_report_widens_the_range(self):
+        """Intent: the range ticket, Done when 3. With no local report for the remote tip
+        the range widens."""
+        base, first, second = self.three_commits()
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}", "merge-base with origin/main", "no local report")
+
+    def test_a_report_that_cannot_be_read_widens_the_range(self):
+        """Intent: the range ticket, Done when 3. A report that is not JSON, or a tag whose
+        tree holds no report.json, widens the range."""
+        base, first, second = self.three_commits()
+        cases = (
+            ("not json", {"raw": "this is not json\n", "stamp": "20260101-000001"}),
+            ("no report.json", {"no_file": True, "stamp": "20260101-000002"}),
+        )
+        for label, options in cases:
+            with self.subTest(label):
+                self.seed_report(first, **options)
+                result = self.run_ref(second, first, "refs/heads/feature")
+                self.assert_took(result, f"{base}..{second}", "merge-base with origin/main",
+                                 "could not be read")
+
+    def test_a_report_with_no_tests_entry_widens_the_range(self):
+        """Intent: the range ticket, Done when 3. A readable report whose gates hold no
+        tests entry, because the gate was off, widens the range."""
+        base, first, second = self.three_commits()
+        self.seed_report(first, {"ruff": "pass"})
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}", "merge-base with origin/main", "no tests result")
+
+    def test_a_status_that_is_neither_pass_nor_fail_widens_the_range(self):
+        """Intent: the range ticket, Decided. Only a pass keeps the range as pushed; any
+        other status widens it."""
+        base, first, second = self.three_commits()
+        self.seed_report(first, {"tests": "skipped"})
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}")
+
+    def test_a_failed_report_whose_detail_quotes_a_pass_still_widens(self):
+        """Intent: the range ticket, Edge cases. The hook escapes a quote in a detail, so a
+        detail can hold the text of a passing tests entry. The status decides, not the text."""
+        base, first, second = self.three_commits()
+        quoted = '"tests": {"status": "pass"'
+        cases = (
+            ("the failing tests entry's own detail",
+             {"tests": ("fail", quoted)}, "20260101-000001"),
+            ("a passing gate listed before tests",
+             {"ruff": ("pass", quoted), "tests": ("fail", "boom")}, "20260101-000002"),
+        )
+        for label, gates, stamp in cases:
+            with self.subTest(label):
+                self.seed_report(first, gates, stamp=stamp)
+                result = self.run_ref(second, first, "refs/heads/feature")
+                self.assert_took(result, f"{base}..{second}", "merge-base with origin/main",
+                                 "tests failed")
+
+    def test_a_newer_failed_report_decides_over_an_older_pass(self):
+        """Intent: the range ticket, Edge cases. Two reports for one commit are settled by
+        the newest stamp in the tag's name."""
+        base, first, second = self.three_commits()
+        self.seed_report(first, {"tests": "pass"}, stamp="20260101-000001")
+        self.seed_report(first, {"tests": "fail"}, stamp="20260101-000002")
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}", "tests failed")
+
+    def test_a_newer_passing_report_decides_over_an_older_fail(self):
+        """Intent: the range ticket, Edge cases. A repeated push that passed supersedes the
+        failure before it, by the newest stamp."""
+        _, first, second = self.three_commits()
+        self.seed_report(first, {"tests": "fail"}, stamp="20260101-000001")
+        self.seed_report(first, {"tests": "pass"}, stamp="20260101-000002")
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{first}..{second}", "as pushed", "tests passed")
+
+    def test_a_lane_result_alone_is_no_local_report(self):
+        """Intent: the range ticket, Edge cases. A lane result, whose tag ends -pre-merge,
+        is not a push report and is never read as one."""
+        base, first, second = self.three_commits()
+        self.seed_report(first, "pass", lane=True)
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}", "merge-base with origin/main", "no local report")
+
+    def test_a_lane_result_does_not_hide_a_failed_push_report(self):
+        """Intent: the range ticket, Edge cases. A newer passing lane result does not
+        decide over the push report's failure."""
+        base, first, second = self.three_commits()
+        self.seed_report(first, {"tests": "fail"}, stamp="20260101-000001")
+        self.seed_report(first, "pass", lane=True, stamp="20260101-000002")
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}", "tests failed")
+
+    def test_a_report_for_another_commit_is_not_read(self):
+        """Intent: the range ticket, Decided. A report is read for the remote tip only."""
+        base, first, second = self.three_commits()
+        self.seed_report(base, {"tests": "pass"})
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}", "no local report")
+
+    def test_a_report_only_on_the_remote_is_not_fetched(self):
+        """Intent: the range ticket, Decided. The gate reads local tags only and makes no
+        network call, so a report held only by the remote widens the range."""
+        base, first, second = self.three_commits()
+        bare = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, bare, ignore_errors=True)
+        subprocess.run(("git", "init", "-q", "--bare", str(bare)), check=True)
+        self.plumbing("remote", "add", "origin", str(bare))
+        tag = self.seed_report(first, {"tests": "pass"})
+        self.plumbing("push", "-q", "origin", f"refs/tags/{tag}")
+        self.plumbing("tag", "-d", tag)
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"{base}..{second}", "no local report")
+        self.assertEqual(self.git("for-each-ref", "refs/tags/gate-report/"), "")
+
+    def test_widening_with_no_merge_base_runs_every_test(self):
+        """Intent: the range ticket, Decided. When the range widens and there is no merge
+        base with the deploy branch, the suites see an empty remote sha."""
+        first, second = self.two_commits()
+        self.seed_report(first, {"tests": "fail"})
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assert_took(result, f"..{second}", "every test runs", "tests failed")
+
+    def rendered_after(self, report):
+        """A plain commit, optionally a report for it, then a commit of rendered output only."""
+        base = self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        self.write("plain.txt")
+        first = self.commit()
+        if report is not None:
+            self.seed_report(first, {"tests": report})
+        self.write("AGENTS.md", STAMPED)
+        return base, first, self.commit()
+
+    def test_a_rendered_only_push_after_a_failed_push_runs_the_tests(self):
+        """Intent: the range ticket, Done when 4. A push of rendered output only, after a
+        push whose tests gate failed, is judged on the widened range, which holds the failed
+        push's files, so the tests run."""
+        base, first, second = self.rendered_after("fail")
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assertNotIn("skipped: every file", result.stdout)
+        self.assert_took(result, f"{base}..{second}", "tests failed")
+
+    def test_a_rendered_only_push_after_a_passing_push_is_still_skipped(self):
+        """Intent: the range ticket, Edge cases. This passes before any change: it guards
+        the boundary, so the fix does not run the tests for a rendered-only push that
+        follows a passing push."""
+        _, first, second = self.rendered_after("pass")
+        result = self.run_ref(second, first, "refs/heads/feature")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("skipped: every file in", result.stdout)
+        self.assertFalse(self.range_out.exists(), "the suites ran for a rendered-only push")
+
+    def test_a_rendered_only_push_to_the_deploy_branch_is_still_skipped(self):
+        """Intent: the range ticket, Decided. This passes before any change: it guards the
+        boundary, so a rendered-only push to the deploy branch is skipped and the gate
+        reads no report there."""
+        _, first, second = self.rendered_after(None)
+        result = self.run_ref(second, first, "refs/heads/main")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("skipped: every file in", result.stdout)
+
 
 class PrePushRemoteRef(PrePushCase):
     """The hook tells each gate which remote ref its line pushes."""
@@ -3040,6 +3275,111 @@ class PrePushRemoteRef(PrePushCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = self.reports()[0]
         self.assertIn("ref=refs/heads/feature", report["gates"]["ref"]["detail"])
+
+
+class PrePushRangeAfterFailure(PrePushCase):
+    """The real hook and the real tests gate, push after push, against a local bare
+    remote. The suite is a stand-in that selects by the push's range, as a real one does."""
+
+    EXERCISES = ["githooks/pre-push.sh", "githooks/gates/tests.sh", "githooks/lib/**"]
+
+    def setUp(self):
+        super().setUp()
+        self.gate_config(config_dir=".github", deploy_branch="main", identity_email="t@t")
+        gates = self.repo / ".githooks" / "gates"
+        gates.mkdir(parents=True, exist_ok=True)
+        shutil.copy(GATES / "tests.sh", gates / "tests.sh")
+        shutil.copytree(GATES.parent / "lib", self.repo / ".githooks" / "lib")
+        self.enabled("tests")
+        # The gate prints a command's output only when it fails, so the suite also appends
+        # each line it prints to a marker outside the repository.
+        self.suite_log = new_marker(self, "suite.out")
+        self.write("suite.sh", "\n".join((
+            'say() { echo "$1"; echo "$1" >> "' + self.suite_log.as_posix() + '"; }',
+            'if [ -n "$PUSH_REMOTE_SHA" ] \\',
+            '   && ! git diff --name-only "$PUSH_REMOTE_SHA" "$PUSH_LOCAL_SHA" | grep -qx a.txt; then',
+            '  say "suite: a.txt is not in the range"',
+            '  exit 0',
+            'fi',
+            'if grep -q "^good" a.txt; then',
+            '  say "suite: a.txt is good"',
+            '  exit 0',
+            'fi',
+            'say "suite: a.txt is bad"',
+            'exit 1',
+            '')))
+        self.write(".github/test-roots", "run: sh suite.sh\n")
+        self.write("a.txt", "good\n")
+        self.write("b.txt", "0\n")
+        self.base = self.commit("base")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+
+    def result_for(self, sha: str) -> dict:
+        found = [r for r in self.reports() if r["commit"] == sha]
+        self.assertEqual(len(found), 1, found)
+        return found[0]["gates"]["tests"]
+
+    def suite_lines(self) -> list[str]:
+        self.assertTrue(self.suite_log.exists(), "the suite never ran")
+        return self.suite_log.read_text(encoding="utf-8").splitlines()
+
+    def failing_push(self) -> str:
+        """Pushes a commit that breaks a.txt, and checks the push published a failure."""
+        self.write("a.txt", "bad\n")
+        c1 = self.commit("break a")
+        result = self.push(c1, "feature", self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.result_for(c1)["status"], "fail")
+        return c1
+
+    def test_a_failure_is_not_lost_by_the_next_push(self):
+        """Intent: the range ticket, Done when 1. After a push whose tests gate failed, the
+        next push of the branch runs the failed suite again, whatever that push changed."""
+        c1 = self.failing_push()
+        self.write("b.txt", "1\n")
+        c2 = self.commit("touch b")
+        result = self.push(c2, "feature", c1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tests = self.result_for(c2)
+        self.assertEqual(tests["status"], "fail", tests)
+        self.assertIn("suite: a.txt is bad", tests["detail"])
+
+    def test_a_fixed_failure_lets_the_next_push_narrow_again(self):
+        """Intent: the range ticket, Done when 2. A push that fixes the failure passes, and
+        a push after that passing push runs only what its own range selects. The report the
+        hook itself wrote for the fixing push is read as a pass."""
+        c1 = self.failing_push()
+        # Not the base's own text: a file put back exactly as the merge base holds it has no
+        # net change in the widened range, and the suite would rightly leave it unchecked.
+        self.write("a.txt", "good again\n")
+        c2 = self.commit("fix a")
+        result = self.push(c2, "feature", c1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fixed = self.result_for(c2)
+        self.assertEqual(fixed["status"], "pass", fixed)
+        for text in ("merge-base with origin/main", "tests failed"):
+            self.assertIn(text, fixed["detail"])
+        self.assertEqual(self.suite_lines()[-1], "suite: a.txt is good")
+        self.write("b.txt", "2\n")
+        c3 = self.commit("touch b")
+        result = self.push(c3, "feature", c2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        narrowed = self.result_for(c3)
+        self.assertEqual(narrowed["status"], "pass", narrowed)
+        for text in ("as pushed", "tests passed"):
+            self.assertIn(text, narrowed["detail"])
+        self.assertEqual(self.suite_lines()[-1], "suite: a.txt is not in the range")
+
+    def test_a_rendered_only_push_after_a_failure_still_fails(self):
+        """Intent: the range ticket, Done when 4. A push of rendered output only, after a
+        push whose tests gate failed, is not skipped, so the failure is not lost."""
+        c1 = self.failing_push()
+        self.write("AGENTS.md", STAMPED)
+        c2 = self.commit("rendered only")
+        result = self.push(c2, "feature", c1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tests = self.result_for(c2)
+        self.assertEqual(tests["status"], "fail", tests)
 
 
 # The base classes hold no test of their own and must not run as cases.
