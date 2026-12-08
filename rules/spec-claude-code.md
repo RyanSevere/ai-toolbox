@@ -43,7 +43,7 @@ If a UI is not mirrored in the remote session, do not use it.
 ## Handing off
 
 - In the desktop app, once the seed is written:
-  1. Start the next session with the app's session tool, using the pickup prompt as its prompt and the same workspace folders. The prompt carries this session's id.
+  1. Start the next session with the app's session tool, using the pickup prompt as its prompt and the same workspace folders. The prompt carries this session's id. If the app refuses the start, propose the successor as a card that carries the pickup prompt and the same workspace folders, and say so in the reply. This session stays open until the successor has detached and messaged. If the card cannot be raised, end with the pickup prompt in chat, as outside the desktop app, and never report the successor as started.
   2. The new session detaches itself first, so archiving this one does not archive it. If the app refuses because the operator moved it in the sidebar, it says so, and this session asks the operator before archiving.
   3. Once detached, the new session messages this session at once, without waiting for the operator to confirm the pickup. It takes this session's id from the `parentSessionId` its own `get_session` with `"self"` reports, and cross-checks it against the id in the prompt. If the two differ it uses `parentSessionId` and tells the operator. If the message fails, it tells the operator this one is still open, never that it was archived.
   4. On that message, this session checks with `get_session` that the new one is top level, then archives itself with no ask, so the sidebar shows one session for the workstream. If it is not top level, ask the operator.

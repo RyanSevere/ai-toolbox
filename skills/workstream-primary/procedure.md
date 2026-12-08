@@ -148,7 +148,7 @@ unanswered item and reposts them in the most recent response as fresh items.
 ## Rotation
 
 Rotate under the `handoff` skill's triggers ("When the conversation has been
-summarised"), at its clean stopping point. This skill adds two triggers and one hold:
+summarised"), at its clean stopping point. This skill adds two triggers, one hold and one fallback:
 
 - **Context fill at 500k.** The orchestrator's digest flags it.
 - **A parked session rotates when it unparks,** before it starts work, whatever its
@@ -156,6 +156,8 @@ summarised"), at its clean stopping point. This skill adds two triggers and one 
 - **No rotation while Remote Control is on.** A trigger that fires in bio, local remote or away mode
   writes the seed, but no successor starts until desk mode. The app does not allow a
   session start then.
+- **A refused start.** If the app refuses to start the successor, follow the Claude
+  Code rule's "Handing off" step 1: propose it as a card.
 
 The pickup prompt is the `handoff` skill's template, filled in as that skill says,
 and names this skill on its role-skill line.

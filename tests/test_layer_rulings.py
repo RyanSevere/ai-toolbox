@@ -58,6 +58,7 @@ PRIMARY = ROOT / "skills" / "workstream-primary" / "procedure.md"
 ORCHESTRATOR = ROOT / "skills" / "orchestrator" / "procedure.md"
 SPEC = ROOT / "rules" / "spec-response-shape.md"
 PRESCRIPTIONS = ROOT / "rules" / "prescriptions.md"
+CLAUDE_CODE = ROOT / "rules" / "spec-claude-code.md"
 
 
 def engineering_bullets() -> list[str]:
@@ -113,6 +114,23 @@ class LayerRulings(unittest.TestCase):
         self.assertIn("No rotation while Remote Control is on", section)
         self.assertIn("no successor starts until desk mode", section)
         self.assertIn("writes the seed", section)
+
+    def test_handing_off_step_one_proposes_a_card_when_the_app_refuses_the_start(self):
+        """Intent: ticket 271 Done when - Handing off step 1 says that when the app refuses
+        the start, the session proposes the successor as a card carrying the pickup prompt
+        and the same workspace folders, and stays open until the successor has detached."""
+        step = between(CLAUDE_CODE, "1. Start the next session", "2. The new session")
+        self.assertIn("refuses the start", step)
+        self.assertIn("card", step)
+        self.assertIn("pickup prompt", step)
+        self.assertIn("same workspace folders", step)
+        self.assertIn("stays open until the successor has detached", step)
+
+    def test_primary_rotation_section_points_at_the_handing_off_step(self):
+        """Intent: ticket 271 Done when - workstream-primary's Rotation section points at
+        the Claude Code rule's Handing off step for a refused start."""
+        section = between(PRIMARY, "## Rotation", "## Parking")
+        self.assertIn("Handing off", section)
 
     def test_orchestrator_who_rotates_says_no_rotation_while_remote_control_is_on(self):
         """Intent: ticket 185 Done when - the orchestrator's Who rotates says no rotation
