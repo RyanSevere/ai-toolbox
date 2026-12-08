@@ -148,7 +148,7 @@ unanswered item and reposts them in the most recent response as fresh items.
 ## Rotation
 
 Rotate under the `handoff` skill's triggers ("When the conversation has been
-summarised"), at its clean stopping point. This skill adds two triggers and one hold:
+summarised"), at its clean stopping point. This skill adds two triggers, one hold and one fallback:
 
 - **Context fill at 500k.** The orchestrator's digest flags it.
 - **A parked session rotates when it unparks,** before it starts work, whatever its
