@@ -4,10 +4,10 @@ tier: 2
 scope: "*"
 alwaysApply: false
 description: >-
-  Testing SPECIFICATION - test-first for complex work, and why an assistant must
-  not edit a test to make its own code pass. Load before implementing anything
-  substantial, or when a test is failing and changing the test looks like the
-  fix. Binding rules are in prescriptions.md.
+  Testing SPECIFICATION - test-first for complex work, what a new test costs, and
+  why an assistant must not edit a test to make its own code pass. Load before
+  implementing anything substantial, or when a test is failing and changing the
+  test looks like the fix. Binding rules are in prescriptions.md.
 ---
 
 # Testing
@@ -55,6 +55,36 @@ run is the same act with better manners.
 The failure paths matter most here. The recurring defect across this estate is
 not a wrong calculation; it is something reporting success while doing nothing,
 which only a failure-path test catches.
+
+## What a test costs
+
+A suite that only grows ends up taking most of the time a push takes. The cost
+is rarely in what a test asserts. It is in what the test starts, builds and
+waits for. So four checks come before a test is added:
+
+- **Look before adding.** Search for a test of the same behaviour first: the
+  test file of the module under test, and the tests folder for the name of the
+  function or command under test. The same behaviour is the same entry point,
+  the same kind of input and the same expected outcome. Where such a test
+  exists, add a case to it. A search that could not run is reported as not
+  done, never as "none found".
+- **Same shape, one table.** Cases that differ only in their data go in one
+  table-driven test that names each case. When an existing test becomes a case
+  in a table, its assertion moves unchanged, its marker moves with it, and the
+  older test is removed in the same commit. That is not the deletion the
+  contract above forbids: nothing it asserted is gone.
+- **A wait is a parameter.** A test never waits out a timeout, a sleep or a
+  minimum interval at its production value. The value is injectable and the
+  test sets it small. The production value is pinned by asserting the default,
+  never by waiting it out, and a test of the wait itself is no exception.
+- **Say why it needs a process.** A test that starts a process or builds a
+  repository says why the same behaviour cannot be checked in-process, on a
+  `Process: <why>` line directly under its `Intent:` or `Characterisation:`
+  marker. Setup that several tests can share is built once.
+
+None of this is a reason to leave a behaviour untested. Every demand in this
+file stands: a test per behaviour, seen failing, with its source marked. A
+failure-path test is never the one to drop for what it costs.
 
 ## Verify the test can fail
 

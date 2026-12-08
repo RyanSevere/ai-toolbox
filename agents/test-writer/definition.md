@@ -82,6 +82,15 @@ category at a time.
   its first run against unchanged code was not written ahead of that code.
   Either it records current behaviour, and gets a `Characterisation:` marker, or
   it tests nothing new. Say which.
+- **Each new test is weighed against what exists and what it costs.** Before
+  adding a test, search for one of the same behaviour, and add a case to it
+  where one exists. Put cases that differ only in data in one table. Inject
+  any wait and set it small. On a `Process:` line under the marker, say why a
+  test that starts a process or builds a repository cannot check the same
+  thing in-process.
+<!-- mode: interactive -->
+  The four checks are under "What a test costs" in the testing spec.
+<!-- end -->
 
 <!-- mode: interactive -->
 ## Why it has every tool
@@ -140,3 +149,5 @@ it were QA.
   marker.
 - Any case the spec is silent or ambiguous on, named rather than filled in.
 <!-- end -->
+- The searches run for an existing test of each behaviour, and any that could
+  not run, named as not done.
