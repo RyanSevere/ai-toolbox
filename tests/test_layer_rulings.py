@@ -282,6 +282,22 @@ class LayerRulings(unittest.TestCase):
         self.assertIn("what happened", carrying[0].lower())
         self.assertIn("what each answer does", carrying[0].lower())
 
+    def test_repost_rule_takes_its_numbering_from_the_response_shape_spec(self):
+        """Intent: ticket 276 Done when - the re-post rule names the response-shape spec
+        as the source of its numbering, and no longer says "numbered from DC1" without
+        the condition."""
+        block = between(PRIMARY, "**Re-post on `needs you`.**", "## Rotation")
+        self.assertIn("response-shape", block)
+        self.assertNotIn("numbered from DC1, in that one reply", block)
+
+    def test_continuation_line_goes_after_mode_not_on_the_first_line_after_the_header(self):
+        """Intent: ticket 276 Done when - the spec's continuation section places the
+        continuation line after `Mode:`, in the header the checker reads."""
+        section = between(SPEC, "### A reply with no operator message before it",
+                          "## STATUS footer")
+        self.assertIn("after `Mode:`", section)
+        self.assertNotIn("on the first line after the header", section)
+
 
 if __name__ == "__main__":
     unittest.main()
