@@ -2468,6 +2468,37 @@ class PrePushReport(PrePushCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.steps_of(self.reports()[0])), self.STEP_NAMES)
 
+    def test_a_push_of_two_refs_carries_the_steps_so_far(self):
+        """Intent: tbx-251 Edge cases. A push of two branches publishes two reports, and
+        the second carries the steps so far, as seconds does: a freshness check slowed to
+        2 s on each ref reads 4 s or more in the second report, and each report adds up."""
+        self.checked_freshness()
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        first = self.commit("first")
+        self.write("second.txt")
+        second = self.commit("second")
+        hook = (GATES.parent / "pre-push.sh").as_posix()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["PATH"] = (self.slow_ls_remote(2) + os.pathsep + str(Path(SH).parent)
+                       + os.pathsep + env["PATH"])
+        zero = "0" * 40
+
+        result = subprocess.run(
+            [SH, hook, "origin"], cwd=self.repo, env=env, text=True, capture_output=True,
+            timeout=120, input=(f"refs/heads/one {first} refs/heads/one {zero}\n"
+                                f"refs/heads/two {second} refs/heads/two {zero}\n"))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        by_commit = {report["commit"]: report for report in self.reports()}
+        self.assertEqual(set(by_commit), {first, second})
+        self.assertGreaterEqual(self.steps_of(by_commit[second]).get("freshness", 0), 4,
+                                by_commit[second])
+        for report in by_commit.values():
+            accounted = sum(self.steps_of(report).values()) + sum(
+                gate["seconds"] for gate in report["gates"].values())
+            self.assertLessEqual(abs(report["seconds"] - accounted), 1, report)
+
     def test_the_output_ends_with_the_publish_time_and_no_report_holds_it(self):
         """Intent: tbx-251 Decided and Done when 5. The hook's last line on stderr names the
         publish step and its seconds, and no report carries a publish entry. stderr, because
