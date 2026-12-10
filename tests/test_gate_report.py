@@ -133,6 +133,23 @@ class Validation(unittest.TestCase):
     def test_complete_passing_report_bound_to_the_commit_passes(self):
         self.assertEqual(self.findings(report()), [])
 
+    def test_a_report_with_the_hooks_step_times_passes(self):
+        """Regression guard for tbx-251, not a failing test: the check ignores a key it
+        does not know, so this passes before the hook writes steps and must after."""
+        doc = report()
+        doc["seconds"] = 9
+        doc["steps"] = {"prune": 1, "freshness": 2, "enabled_lists": 0,
+                        "gate_overhead": 1, "remainder": 5}
+        self.assertEqual(self.findings(doc), [])
+
+    def test_a_report_without_the_step_key_still_passes(self):
+        """Regression guard for tbx-251, not a failing test: a report from a hook that
+        writes no steps passes the check."""
+        doc = report()
+        doc["seconds"] = 9
+        self.assertNotIn("steps", doc)
+        self.assertEqual(self.findings(doc), [])
+
     def test_report_for_a_different_commit_is_refused(self):
         findings = self.findings(report(commit=OTHER_SHA))
         self.assertTrue(any(OTHER_SHA in f and SHA in f for f in findings))

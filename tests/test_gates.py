@@ -2366,6 +2366,124 @@ class PrePushReport(PrePushCase):
         self.assertIn("seconds", report["gates"]["quick"])
         self.assertGreaterEqual(report["seconds"], report["gates"]["slow"]["seconds"])
 
+    STEP_NAMES = {"prune", "consent", "freshness", "enabled_lists", "gate_overhead", "remainder"}
+
+    def slow_ls_remote(self, seconds: int) -> str:
+        """A git shim for PATH whose ls-remote, the freshness check's one call, sleeps first."""
+        shim = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, shim, ignore_errors=True)
+        real = Path(shutil.which("git")).as_posix()
+        (shim / "git").write_text(
+            f'#!/bin/sh\n[ "$1" = ls-remote ] && sleep {seconds}\nexec "{real}" "$@"\n',
+            encoding="utf-8", newline="\n")
+        (shim / "git").chmod(0o755)
+        return str(shim)
+
+    def push_with_shim(self, sha: str, shim: str):
+        """push(), with the shim first on PATH."""
+        hook = (GATES.parent / "pre-push.sh").as_posix()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["PATH"] = shim + os.pathsep + str(Path(SH).parent) + os.pathsep + env["PATH"]
+        return subprocess.run([SH, hook, "origin"], cwd=self.repo, env=env, text=True,
+                              capture_output=True, timeout=120,
+                              input=f"refs/heads/feature {sha} refs/heads/feature {'0' * 40}\n")
+
+    def checked_freshness(self, *, consent: bool = False) -> None:
+        """Turn on the freshness check, and with `consent` the consent check, for this repo."""
+        values = {"deploy_branch": "main", "identity_email": "t@t", "release_tag": "v*",
+                  "profile_remote": self.remote.as_posix()}
+        if consent:
+            self.write("consent.py", "import sys\nsys.exit(0)\n")
+            values["consent_check"] = "consent.py"
+        self.gate_config(**values)
+
+    def steps_of(self, report: dict) -> dict:
+        self.assertIn("steps", report, "the report has no steps object")
+        self.assertIsInstance(report["steps"], dict)
+        return report["steps"]
+
+    def test_report_records_seconds_for_each_step_that_ran(self):
+        """Intent: tbx-251 Done when 1. A freshness check slowed to 2 s by a stand-in
+        reads 2 s or more in steps, and every step is a whole number of seconds."""
+        self.checked_freshness()
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        sha = self.commit()
+
+        result = self.push_with_shim(sha, self.slow_ls_remote(2))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = self.steps_of(self.reports()[0])
+        self.assertGreaterEqual(steps.get("freshness", 0), 2, steps)
+        for name in ("prune", "enabled_lists", "gate_overhead", "remainder"):
+            self.assertIn(name, steps)
+        for name, value in steps.items():
+            with self.subTest(step=name):
+                self.assertIs(type(value), int, steps)
+
+    def test_steps_and_gates_add_up_to_the_total(self):
+        """Intent: tbx-251 Done when 2. The steps and the gates sum to seconds within
+        the one-second grain, with a slow gate and a slow freshness check in the run."""
+        self.checked_freshness()
+        self.write(".githooks/gates/slow.sh", "sleep 1\necho slept\n")
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick", "slow")
+        sha = self.commit()
+
+        result = self.push_with_shim(sha, self.slow_ls_remote(1))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.reports()[0]
+        accounted = sum(self.steps_of(report).values()) + sum(
+            gate["seconds"] for gate in report["gates"].values())
+        self.assertLessEqual(abs(report["seconds"] - accounted), 1, report)
+
+    def test_a_step_that_did_not_run_is_absent_not_zero(self):
+        """Intent: tbx-251 Edge cases. With no consent script and no release-tag line,
+        consent and freshness are absent from steps, and the steps that did run are there."""
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        sha = self.commit()
+
+        result = self.push(sha, "feature")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = self.steps_of(self.reports()[0])
+        for name in ("prune", "enabled_lists", "gate_overhead", "remainder"):
+            self.assertIn(name, steps)
+        self.assertNotIn("consent", steps)
+        self.assertNotIn("freshness", steps)
+
+    @unittest.skipUnless(PYTHON_HAS_YAML, "the hook's consent check needs a python with yaml")
+    def test_the_steps_carry_exactly_the_six_names(self):
+        """Intent: tbx-251 Decided and Done when 4. With every step run, the names are
+        prune, consent, freshness, enabled_lists, gate_overhead and remainder, and no other."""
+        self.checked_freshness(consent=True)
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        sha = self.commit()
+
+        result = self.push(sha, "feature")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.steps_of(self.reports()[0])), self.STEP_NAMES)
+
+    def test_the_output_ends_with_the_publish_time_and_no_report_holds_it(self):
+        """Intent: tbx-251 Decided and Done when 5. The hook's last output line names the
+        publish step and its seconds, and no report carries a publish entry."""
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        sha = self.commit()
+
+        result = self.push(sha, "feature")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line for line in (result.stdout + result.stderr).splitlines() if line.strip()]
+        self.assertRegex(lines[-1], r"publish.*\b\d+s\b", lines[-3:])
+        reports = self.reports()
+        self.assertEqual(len(reports), 1)
+        self.assertNotIn("publish", json.dumps(reports[0]))
+
 
 @unittest.skipIf(SH is None, "no POSIX shell available; not reporting a pass")
 class TestDecl(unittest.TestCase):
