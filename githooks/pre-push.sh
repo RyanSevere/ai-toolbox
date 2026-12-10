@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/pre-push.sh
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-11-30
+# Last Updated: 2026-12-10
 # Description: Runs the gates named in the pushed commit's .githooks/gates/enabled
 #              before a push, and names every gate it skips. Where gate-config
 #              names a release-tag, first checks the rendered rules are the
@@ -273,6 +273,8 @@ run_gates() {
   remote_sha="$2"
   failed=0
   first=1
+  overhead=0
+  gates_sum=0
   # Read line by line, never word-split: an unquoted list would glob a forged '*'.
   # A gate's stdin is closed, because the loop's stdin is the list itself.
   while IFS= read -r name; do
@@ -295,16 +297,22 @@ run_gates() {
       echo "pre-push: $name FAILED" >&2
       printf '%s\n' "$detail" | sed 's/^/    /' >&2
     fi
-    seconds=$(( $(date +%s) - started ))
+    ended="$(date +%s)"
+    seconds=$(( ended - started ))
+    gates_sum=$(( gates_sum + seconds ))
     [ "$status" = "fail" ] || echo "pre-push: $name passed (${seconds}s)" >&2
     [ "$first" -eq 1 ] || printf ',\n'
     first=0
     printf '    "%s": {"status": "%s", "seconds": %s, "detail": "%s"}' \
       "$(printf '%s' "$name" | json_escape)" "$status" "$seconds" \
       "$(printf '%s' "$detail" | json_escape)"
+    # The hook's own work after the gate's seconds were read, and not part of them.
+    overhead=$(( overhead + $(date +%s) - ended ))
   done <<EOF
 $3
 EOF
+  # This runs in a command substitution, so a variable cannot carry these out.
+  printf '%s %s\n' "$overhead" "$gates_sum" > "$gate_times_file"
   return "$failed"
 }
 
@@ -315,23 +323,58 @@ publish_report() {
   changes_json="$4"
   tag="$tag_root/$(date -u +%Y%m%d-%H%M%S)/$commit"
 
+  # The hook's own steps, each in whole seconds; one that did not run is left out.
+  read -r pr_overhead pr_gates < "$gate_times_file" || { pr_overhead=0; pr_gates=0; }
+  # The steps so far, as seconds is: on a push of several refs they add up across refs.
+  overhead_total=$(( overhead_total + pr_overhead ))
+  total=$(( $(date +%s) - hook_started ))
+  steps_json=""
+  steps_sum="$pr_gates"
+  for pr_pair in "prune:$step_prune" "consent:$step_consent" "freshness:$step_freshness" \
+                 "enabled_lists:$step_enabled" "gate_overhead:$overhead_total"; do
+    pr_value="${pr_pair#*:}"
+    [ -n "$pr_value" ] || continue
+    steps_sum=$(( steps_sum + pr_value ))
+    steps_json="${steps_json:+$steps_json, }\"${pr_pair%%:*}\": $pr_value"
+  done
+  # What no step above accounts for, so the report adds up. Never negative: whole-second
+  # truncation of the parts can add to more than the whole by a second.
+  pr_remainder=$(( total - steps_sum ))
+  [ "$pr_remainder" -ge 0 ] || pr_remainder=0
+  steps_json="$steps_json, \"remainder\": $pr_remainder"
+
   tmp="$(mktemp)"
   # seconds is the whole hook so far, pruning included.
-  printf '{\n  "commit": "%s",\n  "generated": "%s",\n  "seconds": %s,\n  "skipped": %s,\n  "flag_changes": %s,\n  "gates": {\n%s\n  }\n}\n' \
-    "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(( $(date +%s) - hook_started ))" \
+  printf '{\n  "commit": "%s",\n  "generated": "%s",\n  "seconds": %s,\n  "steps": {%s},\n  "skipped": %s,\n  "flag_changes": %s,\n  "gates": {\n%s\n  }\n}\n' \
+    "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$total" "$steps_json" \
     "$skipped_json" "$changes_json" "$gates_json" > "$tmp"
 
   # The push is the thing that has to have happened, not the update-ref. A report
   # that never reached the remote is indistinguishable from one never written.
+  pr_started="$(date +%s)"
   if ! publish_report_tag "$tag" "$tmp" "gate report for $commit" "$remote_name"; then
     rm -f "$tmp"
     echo "pre-push: could not publish $tag. CI will refuse this push." >&2
     return 1
   fi
+  publish_seconds=$(( publish_seconds + $(date +%s) - pr_started ))
+  published=1
   rm -f "$tmp"
 }
 
+gate_times_file="$(mktemp)"
+trap 'rm -f "$gate_times_file"' EXIT
+publish_seconds=0
+published=0
+# The hook's own steps, summed over every pushed ref. Empty means the step never ran.
+step_consent=""
+step_freshness=""
+step_enabled=0
+overhead_total=0
+
+prune_started="$(date +%s)"
 prune_reports
+step_prune=$(( $(date +%s) - prune_started ))
 
 # stdin carries: <local ref> <local sha> <remote ref> <remote sha>
 while read -r _local_ref local_sha remote_ref remote_sha; do
@@ -355,17 +398,22 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
 
   # The list as pushed, not as checked out - CI reads the pushed commit's copy. A
   # missing list refuses: running everything or nothing would both be a guess.
+  step_started="$(date +%s)"
   if ! enabled="$(enabled_at "$local_sha")"; then
     echo "pre-push: refusing - $local_sha has no .githooks/gates/enabled, so there is no" >&2
     echo "          telling which gates this repo runs. Re-render this repo from" >&2
     echo "          its profile: python core/sync.py --profile . <this repo> --write" >&2
     exit 1
   fi
+  step_enabled=$(( step_enabled + $(date +%s) - step_started ))
 
   if [ -n "$consent_script" ]; then
+    step_started="$(date +%s)"
     consent_check "$local_sha" < /dev/null || exit 1
+    step_consent=$(( ${step_consent:-0} + $(date +%s) - step_started ))
   fi
 
+  step_started="$(date +%s)"
   # A new branch has no remote sha, so it is compared with the deploy branch. With
   # neither, say so - printing nothing would read as "no flag changed".
   base="$remote_sha"
@@ -383,6 +431,7 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
   else
     changes="$(flag_changes "$before" "$enabled")"
   fi
+  step_enabled=$(( step_enabled + $(date +%s) - step_started ))
   [ -z "$changes" ] || printf '%s\n' "$changes" | sed 's/^/pre-push: flag changed: /' >&2
 
   # An empty list passes everything, so it is said aloud: a repo whose owner
@@ -401,7 +450,13 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
 
   # Opt-in by the rendered release-tag line. Before the gates: a target on stale rules has
   # no business spending minutes on gates the newer rules may have changed.
-  rules_freshness "$remote_ref" || exit 1
+  if gate_config release-tag > /dev/null 2>&1; then
+    step_started="$(date +%s)"
+    rules_freshness "$remote_ref" || exit 1
+    step_freshness=$(( ${step_freshness:-0} + $(date +%s) - step_started ))
+  else
+    rules_freshness "$remote_ref" || exit 1
+  fi
 
   if ! gates_json="$(run_gates "$local_sha" "$remote_sha" "$enabled")"; then
     # The deploy branch is the only one a failing gate blocks. Moving gates to
@@ -422,5 +477,9 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
   changes_json="$(printf '%s\n' "$changes" | sed '/^$/d' | json_list)"
   publish_report "$local_sha" "$gates_json" "$skipped_json" "$changes_json" || exit 1
 done
+
+# Last, so it follows the publish push's own output. Not in any report: the report is
+# written before the push it would time.
+[ "$published" -eq 0 ] || echo "pre-push: publish ${publish_seconds}s" >&2
 
 exit 0
