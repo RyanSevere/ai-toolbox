@@ -325,11 +325,13 @@ publish_report() {
 
   # The hook's own steps, each in whole seconds; one that did not run is left out.
   read -r pr_overhead pr_gates < "$gate_times_file" || { pr_overhead=0; pr_gates=0; }
+  # The steps so far, as seconds is: on a push of several refs they add up across refs.
+  overhead_total=$(( overhead_total + pr_overhead ))
   total=$(( $(date +%s) - hook_started ))
   steps_json=""
   steps_sum="$pr_gates"
   for pr_pair in "prune:$step_prune" "consent:$step_consent" "freshness:$step_freshness" \
-                 "enabled_lists:$step_enabled" "gate_overhead:$pr_overhead"; do
+                 "enabled_lists:$step_enabled" "gate_overhead:$overhead_total"; do
     pr_value="${pr_pair#*:}"
     [ -n "$pr_value" ] || continue
     steps_sum=$(( steps_sum + pr_value ))
@@ -364,6 +366,11 @@ gate_times_file="$(mktemp)"
 trap 'rm -f "$gate_times_file"' EXIT
 publish_seconds=0
 published=0
+# The hook's own steps, summed over every pushed ref. Empty means the step never ran.
+step_consent=""
+step_freshness=""
+step_enabled=0
+overhead_total=0
 
 prune_started="$(date +%s)"
 prune_reports
@@ -391,8 +398,6 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
 
   # The list as pushed, not as checked out - CI reads the pushed commit's copy. A
   # missing list refuses: running everything or nothing would both be a guess.
-  step_consent=""
-  step_freshness=""
   step_started="$(date +%s)"
   if ! enabled="$(enabled_at "$local_sha")"; then
     echo "pre-push: refusing - $local_sha has no .githooks/gates/enabled, so there is no" >&2
@@ -400,12 +405,12 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
     echo "          its profile: python core/sync.py --profile . <this repo> --write" >&2
     exit 1
   fi
-  step_enabled=$(( $(date +%s) - step_started ))
+  step_enabled=$(( step_enabled + $(date +%s) - step_started ))
 
   if [ -n "$consent_script" ]; then
     step_started="$(date +%s)"
     consent_check "$local_sha" < /dev/null || exit 1
-    step_consent=$(( $(date +%s) - step_started ))
+    step_consent=$(( ${step_consent:-0} + $(date +%s) - step_started ))
   fi
 
   step_started="$(date +%s)"
@@ -448,7 +453,7 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
   if gate_config release-tag > /dev/null 2>&1; then
     step_started="$(date +%s)"
     rules_freshness "$remote_ref" || exit 1
-    step_freshness=$(( $(date +%s) - step_started ))
+    step_freshness=$(( ${step_freshness:-0} + $(date +%s) - step_started ))
   else
     rules_freshness "$remote_ref" || exit 1
   fi
