@@ -2403,7 +2403,7 @@ class PrePushReport(PrePushCase):
         return report["steps"]
 
     def test_report_records_seconds_for_each_step_that_ran(self):
-        """Intent: tbx-251 Done when 1. A freshness check slowed to 2 s by a stand-in
+        """Intent: #251Done when 1. A freshness check slowed to 2 s by a stand-in
         reads 2 s or more in steps, and every step is a whole number of seconds."""
         self.checked_freshness()
         self.write(".githooks/gates/quick.sh", "echo quick\n")
@@ -2422,7 +2422,7 @@ class PrePushReport(PrePushCase):
                 self.assertIs(type(value), int, steps)
 
     def test_steps_and_gates_add_up_to_the_total(self):
-        """Intent: tbx-251 Done when 2. The steps and the gates sum to seconds within
+        """Intent: #251Done when 2. The steps and the gates sum to seconds within
         the one-second grain, with a slow gate and a slow freshness check in the run."""
         self.checked_freshness()
         self.write(".githooks/gates/slow.sh", "sleep 1\necho slept\n")
@@ -2439,7 +2439,7 @@ class PrePushReport(PrePushCase):
         self.assertLessEqual(abs(report["seconds"] - accounted), 1, report)
 
     def test_a_step_that_did_not_run_is_absent_not_zero(self):
-        """Intent: tbx-251 Edge cases. With no consent script and no release-tag line,
+        """Intent: #251Edge cases. With no consent script and no release-tag line,
         consent and freshness are absent from steps, and the steps that did run are there."""
         self.write(".githooks/gates/quick.sh", "echo quick\n")
         self.enabled("quick")
@@ -2456,7 +2456,7 @@ class PrePushReport(PrePushCase):
 
     @unittest.skipUnless(PYTHON_HAS_YAML, "the hook's consent check needs a python with yaml")
     def test_the_steps_carry_exactly_the_six_names(self):
-        """Intent: tbx-251 Decided and Done when 4. With every step run, the names are
+        """Intent: #251Decided and Done when 4. With every step run, the names are
         prune, consent, freshness, enabled_lists, gate_overhead and remainder, and no other."""
         self.checked_freshness(consent=True)
         self.write(".githooks/gates/quick.sh", "echo quick\n")
@@ -2469,7 +2469,7 @@ class PrePushReport(PrePushCase):
         self.assertEqual(set(self.steps_of(self.reports()[0])), self.STEP_NAMES)
 
     def test_a_push_of_two_refs_carries_the_steps_so_far(self):
-        """Intent: tbx-251 Edge cases. A push of two branches publishes two reports, and
+        """Intent: #251Edge cases. A push of two branches publishes two reports, and
         the second carries the steps so far, as seconds does: a freshness check slowed to
         2 s on each ref reads 4 s or more in the second report, and each report adds up."""
         self.checked_freshness()
@@ -2500,7 +2500,7 @@ class PrePushReport(PrePushCase):
             self.assertLessEqual(abs(report["seconds"] - accounted), 1, report)
 
     def test_the_output_ends_with_the_publish_time_and_no_report_holds_it(self):
-        """Intent: tbx-251 Decided and Done when 5. The hook's last line on stderr names the
+        """Intent: #251Decided and Done when 5. The hook's last line on stderr names the
         publish step and its seconds, and no report carries a publish entry. stderr, because
         the publish push's own git output lands there and the line has to follow it."""
         self.write(".githooks/gates/quick.sh", "echo quick\n")

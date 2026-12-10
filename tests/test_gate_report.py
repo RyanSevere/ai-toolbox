@@ -134,7 +134,7 @@ class Validation(unittest.TestCase):
         self.assertEqual(self.findings(report()), [])
 
     def test_a_report_with_the_hooks_step_times_passes(self):
-        """Regression guard for tbx-251, not a failing test: the check ignores a key it
+        """Regression guard for #251,not a failing test: the check ignores a key it
         does not know, so this passes before the hook writes steps and must after."""
         doc = report()
         doc["seconds"] = 9
@@ -143,7 +143,7 @@ class Validation(unittest.TestCase):
         self.assertEqual(self.findings(doc), [])
 
     def test_a_report_without_the_step_key_still_passes(self):
-        """Regression guard for tbx-251, not a failing test: a report from a hook that
+        """Regression guard for #251,not a failing test: a report from a hook that
         writes no steps passes the check."""
         doc = report()
         doc["seconds"] = 9
