@@ -2469,8 +2469,9 @@ class PrePushReport(PrePushCase):
         self.assertEqual(set(self.steps_of(self.reports()[0])), self.STEP_NAMES)
 
     def test_the_output_ends_with_the_publish_time_and_no_report_holds_it(self):
-        """Intent: tbx-251 Decided and Done when 5. The hook's last output line names the
-        publish step and its seconds, and no report carries a publish entry."""
+        """Intent: tbx-251 Decided and Done when 5. The hook's last line on stderr names the
+        publish step and its seconds, and no report carries a publish entry. stderr, because
+        the publish push's own git output lands there and the line has to follow it."""
         self.write(".githooks/gates/quick.sh", "echo quick\n")
         self.enabled("quick")
         sha = self.commit()
@@ -2478,7 +2479,7 @@ class PrePushReport(PrePushCase):
         result = self.push(sha, "feature")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        lines = [line for line in (result.stdout + result.stderr).splitlines() if line.strip()]
+        lines = [line for line in result.stderr.splitlines() if line.strip()]
         self.assertRegex(lines[-1], r"publish.*\b\d+s\b", lines[-3:])
         reports = self.reports()
         self.assertEqual(len(reports), 1)
