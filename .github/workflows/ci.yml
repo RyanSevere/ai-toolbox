@@ -84,6 +84,9 @@ jobs:
           set -euo pipefail
           python tests/run_shard.py ${{ matrix.shard }}
 
+  # Runs on every pull request: one unsharded run took 403 s on its first run
+  # (2026-12-11), inside the 10-minute line. Past 10 minutes it moves to pull
+  # requests into main and pushes to main only; it is never sharded.
   gates-windows:
     runs-on: windows-latest
     defaults:
