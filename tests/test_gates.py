@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-12-07
+# Last Updated: 2026-12-11
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -1363,12 +1363,32 @@ class Typecheck(GateCase):
 
 
 def path_without(*tools: str, python: bool = True) -> str | None:
-    """A PATH holding only the shell, git and (optionally) python, or None where one of
-    `tools` lives in one of those folders and so cannot be taken away."""
+    """A PATH holding only the shell, git (with its own executable folders) and
+    (optionally) python, or None where one of `tools` lives in one of those folders and
+    so cannot be taken away."""
     dirs: list[str] = []
-    for exe in (SH, shutil.which("python") if python else None, shutil.which("git")):
+    for exe in (SH, shutil.which("python") if python else None):
         if exe and str(Path(exe).parent) not in dirs:
             dirs.append(str(Path(exe).parent))
+    try:
+        proc = subprocess.run(
+            ["git", "--exec-path"], capture_output=True, text=True, timeout=10
+        )
+        out = proc.stdout.strip() if proc.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    if out:
+        exec_dir = Path(out)
+        for folder in (exec_dir, exec_dir.parent.parent / "bin"):
+            if (
+                folder.is_dir()
+                and str(folder) not in dirs
+                and not shutil.which("python", path=str(folder))
+            ):
+                dirs.append(str(folder))
+    git = shutil.which("git")
+    if git and str(Path(git).parent) not in dirs:
+        dirs.append(str(Path(git).parent))
     path = os.pathsep.join(dirs)
     if any(shutil.which(tool, path=path) for tool in tools):
         return None
