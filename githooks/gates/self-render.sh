@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/self-render.sh
 # Created by: Ryan Severe
 # Created: 2026-09-27
-# Last Updated: 2026-11-16
+# Last Updated: 2026-12-11
 # Description: Refuses a profile-source push whose rendered copies of its own rules
 #              do not match what its source renders, checked on the commit being
 #              pushed rather than the working tree. Passes as not applicable in
@@ -53,6 +53,12 @@ case "$sha" in
     exit 1
     ;;
 esac
+
+# A missing file and a git that cannot run look alike below; tell them apart first.
+if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+  echo "REFUSED: git cannot read commit $sha, so the render cannot be checked."
+  exit 1
+fi
 
 # Only a profile renders itself: profile.yaml at the root, the core under core/.
 if ! git cat-file -e "$sha:core/sync.py" 2>/dev/null || ! git cat-file -e "$sha:profile.yaml" 2>/dev/null; then

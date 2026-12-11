@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-12-07
+# Last Updated: 2026-12-11
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -1852,6 +1852,22 @@ class SelfRender(GateCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("no python that can import yaml", result.stdout)
 
+    def test_git_that_cannot_run_is_refused_never_passed(self):
+        sha = self.profile(self.PASSING_SYNC)
+        shell_dir = str(Path(SH).parent)
+        if shutil.which("git", path=shell_dir):
+            self.skipTest("git lives beside sh here; cannot hide it")
+        with unittest.mock.patch.dict(os.environ, {"PATH": shell_dir}):
+            result = self.run_gate(sha)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("REFUSED: git cannot read commit", result.stdout)
+
+    def test_a_commit_git_cannot_read_is_refused(self):
+        self.profile(self.PASSING_SYNC)
+        result = self.run_gate("0" * 40)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("REFUSED: git cannot read commit", result.stdout)
+
     @unittest.skipUnless(PYTHON_HAS_YAML, "python cannot import yaml")
     def test_rendered_copies_that_match_pass(self):
         result = self.run_gate(self.profile(self.PASSING_SYNC))
@@ -1876,13 +1892,6 @@ class SelfRender(GateCase):
         self.write("core/sync.py", self.FAILING_SYNC)
         result = self.run_gate(sha)
         self.assertEqual(result.returncode, 0, result.stdout)
-
-    @unittest.skipUnless(PYTHON_HAS_YAML, "python cannot import yaml")
-    def test_a_hex_commit_the_repo_does_not_hold_is_not_applicable(self):
-        self.profile(self.PASSING_SYNC)
-        result = self.run_gate("0123456789abcdef0123456789abcdef01234567")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("Not a profile source repository", result.stdout)
 
 
 class TestProvenance(GateCase):
