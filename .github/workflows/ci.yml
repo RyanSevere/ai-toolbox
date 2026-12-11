@@ -140,6 +140,12 @@ jobs:
           skipped="$(grep -c ' \.\.\. skipped' gates.log || true)"
           echo "skipped: $skipped"
           grep ' \.\.\. skipped' gates.log || true
+          # Every test skipped, as with no POSIX shell, is no run at all: a skip is a gap,
+          # never a pass.
+          if [ "$skipped" -ge "$ran" ]; then
+            echo "::error::Every gate test was skipped ($skipped of $ran), so none ran."
+            exit 1
+          fi
 
   ruff:
     runs-on: ubuntu-latest
