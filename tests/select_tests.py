@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/select_tests.py
 # Created by: Ryan Severe
 # Created: 2026-10-01
-# Last Updated: 2026-11-24
+# Last Updated: 2026-12-12
 # Description: Chooses which test classes a push runs. A class
 #              runs when its own file, a dependency coverage measured for it,
 #              or a path it declares in EXERCISES changed, or when the map has
@@ -94,7 +94,14 @@ def always_all() -> frozenset[str]:
     file is repository-relative, so under a nested root it is named from there too."""
     here = Path(__file__).resolve().parent
     files = (here / "select_tests.py", here / "run_shard.py", DEPMAP)
-    names = {PurePath(os.path.relpath(f, ROOT)).as_posix() for f in files} | {".github/test-roots"}
+    names = {".github/test-roots"}
+    for f in files:
+        try:
+            names.add(PurePath(os.path.relpath(f, ROOT)).as_posix())
+        except ValueError:
+            # On Windows a file on another drive than ROOT has no relative path, and no
+            # change inside ROOT's repository can name it.
+            continue
     top = toplevel(ROOT)
     if top is not None:
         names.add(relative_to_root(Path(".github/test-roots"), top, ROOT.resolve()))

@@ -3698,6 +3698,51 @@ class PrePushRangeAfterFailure(PrePushCase):
         self.assertEqual(tests["status"], "fail", tests)
 
 
+class TestsAddedClassNotice(GateCase):
+    """ai-toolbox#268: the tests gate carries the shard runner's notice of the test classes a
+    push added outside the map, and the notice only warns. The suite here is the real shard
+    runner, run over a small repository with one mapped class."""
+
+    gate = "tests"
+    config_dir = ".github"
+
+    def setUp(self):
+        super().setUp()
+        runner = (ROOT / "tests" / "run_shard.py").as_posix()
+        self.write(".github/test-roots",
+                   f'tests\nrun: "{Path(sys.executable).as_posix()}" -B "{runner}" --tests tests 1/1\n')
+        self.add_class("test_mapped.py", "Mapped")
+        self.write("tests/depmap.json", '{"test_mapped.Mapped": []}\n')
+        self.base = self.commit("base")
+
+    def add_class(self, module: str, name: str) -> None:
+        self.write(f"tests/{module}", f"import unittest\n\n\nclass {name}(unittest.TestCase):\n"
+                                      "    def test_it(self):\n        pass\n")
+
+    def test_an_unknown_range_says_the_new_classes_could_not_be_determined(self):
+        """Intent: ai-toolbox#268 Done when 3 - an unknown range prints that the new classes
+        could not be determined, rather than naming none."""
+        self.add_class("test_fresh.py", "Fresh")
+        head = self.commit("adds a class")
+        result = self.run_gate(head, "0" * 40)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("could not be determined", result.stdout)
+
+    def test_the_notice_never_changes_the_pushes_result(self):
+        """Intent: ai-toolbox#268 Done when 4 - the notice warns and never fails the push: a
+        push that adds an unmapped class and passes its tests passes, and names the class."""
+        self.add_class("test_fresh.py", "Fresh")
+        head = self.commit("adds a class")
+        result = self.run_gate(head, self.base)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # The existing 'selected:' line already lists every unmapped class; it is not the notice.
+        notice = [ln for ln in result.stdout.splitlines()
+                  if "test_fresh.Fresh" in ln and "tests/run_shard.py --map" in ln
+                  and "not in the map" not in ln]
+        self.assertTrue(notice, result.stdout)
+        self.assertIn("declared test command(s) passed", result.stdout)
+
+
 # The base classes hold no test of their own and must not run as cases.
 del GateCase, PrePushCase
 

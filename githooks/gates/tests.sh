@@ -27,6 +27,8 @@
 #              Run in parallel, the commands start slowest first by the times in
 #              the newest local push report (lib/command_times.py), declared
 #              order where there is none.
+#              A suite's 'timing:', 'selected:' and 'new-classes:' lines are
+#              carried into the gate report; the last is report-only.
 ################################################################################
 # ===========================================================================
 #
@@ -456,10 +458,10 @@ report() {
     echo "  FAILED (exit $rc, $secs s). Last $tail_lines lines:"
     # The suite's timing and selection lines are reported below; left out here
     # so they cannot push the failure out of the tail. A no-match grep is fine.
-    { grep -Ev '^(timing|selected):' "$logs/$1.log" || true; } | tail -n "$tail_lines" | sed 's/^/    /'
+    { grep -Ev '^(timing|selected|new-classes):' "$logs/$1.log" || true; } | tail -n "$tail_lines" | sed 's/^/    /'
   fi
-  # A suite's own 'timing:' and 'selected:' lines go into the gate report.
-  grep -E '^(timing|selected):' "$logs/$1.log" 2>/dev/null | sed 's/^/  /' || true
+  # A suite's own 'timing:', 'selected:' and 'new-classes:' lines go into the gate report.
+  grep -E '^(timing|selected|new-classes):' "$logs/$1.log" 2>/dev/null | sed 's/^/  /' || true
 }
 
 # Output goes to a file, never through a pipe: in sh a pipeline's status is its
