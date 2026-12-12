@@ -364,7 +364,7 @@ reads `unchecked`: it may mark none, and still not more than one.
 A turn a background event opens, such as a subagent's hand-back, a message from another
 session or a task notification arriving right after a finished reply, has no operator
 message before it. Its reply
-opens, on the first line after the header, with:
+carries, on the line after `Mode:`, in the header the checker reads:
 
 ```
 Continues the previous reply - no operator message in between.
