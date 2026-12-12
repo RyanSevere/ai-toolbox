@@ -141,7 +141,9 @@ unanswered item and reposts them in the most recent response as fresh items.
 - On moving to `needs you` from any other prefix the last reply set, re-ask every
   operator item still unanswered from earlier turns, mini turns included. The
   turn's own `working` does not count as a move.
-- Each goes in as a fresh DC, numbered from DC1, in that one reply.
+- Each goes in as a fresh DC, in that one reply, numbered as the response-shape spec
+  numbers that reply: from DC1 after an operator message, and above the previous
+  reply's highest DC in a continuation reply.
 - An item is unanswered until an operator message answers it.
 - Two unanswered items that ask the same thing merge into one DC that cites both.
 
