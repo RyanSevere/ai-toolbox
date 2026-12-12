@@ -240,6 +240,13 @@ These recur across the estate and are not language-specific.
 - **A utility is agnostic by design.** Tool-specific shape belongs in
   configuration the caller supplies, never compiled into the utility. A library
   that names a product has to be edited to support the next one.
+- **An orchestration file orders the work; components do it.** The orchestration file
+  holds the arguments, the order of the steps and what happens when one fails, and nothing
+  else. Each component does one job and can be run and tested without the rest of the
+  program. Code that a second component needs becomes a shared component, generic over
+  what differs between its callers. Designing a new requirement includes reading the code
+  it lands in and saying what moves, or why nothing does. A file that keeps growing is
+  the sign to look. The structure rule has the detail.
 <!-- mode: interactive -->
 
 ---
@@ -270,6 +277,7 @@ Not advertised - this table is the only thing that points at them:
 | `.github/rules/tool-methods.md` | Before any shell command that writes, deletes, or reaches the network - which method does the job without an approval card, in Cursor, in Copilot and in Claude Code |
 | `.github/rules/logging.md` | Adding or changing any log line, in any language |
 | `.github/rules/testing.md` | Writing a test, or changing one that already passes |
+| `.github/rules/structure.md` | Designing or reviewing a change that adds behaviour to existing code, or working in a file that keeps growing |
 | `.github/rules/session-logging.md` | You need the file format. **Its cadence and structure sections are superseded** by the narrowed rule above |
 | `.github/rules/file-headers.md` | Creating a file, or verifying a header on request |
 | `.github/rules/personal.md` | A conduct rule seems to conflict, or its reasoning is asked for |
