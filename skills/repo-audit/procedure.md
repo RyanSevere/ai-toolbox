@@ -61,6 +61,10 @@ backups are hope. Silence from a monitor is ambiguous.
 Do not report: no tests, needs more comments, consider type hints, add a
 linter. Noise.
 
+A structure finding is reported only with a measured cost, such as a suite that starts
+the whole program for every case, or a file that every open ticket conflicts on. A long
+file alone is not a finding.
+
 ---
 
 ## Method
