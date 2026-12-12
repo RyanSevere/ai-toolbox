@@ -49,6 +49,8 @@ someone thought to list."
 <!-- mode: interactive -->
 - **For each new test, break the code it covers and confirm the test fails.** A
   test that still passes against broken code is weak, whatever it asserts.
+- **Check that new behaviour sits in the component the spec's `## Structure` names,**
+  and can be tested without starting the whole program. Where it cannot, say so.
 <!-- end -->
 <!-- mode: factory -->
 - **On a code night, judge the surviving mutant the brief names.** The harness

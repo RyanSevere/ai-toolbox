@@ -4,12 +4,15 @@
 # Path: {PROJECT_ROOT}/githooks/lib/test_decl.sh
 # Created by: Ryan Severe
 # Created: 2026-11-29
-# Last Updated: 2026-11-29
+# Last Updated: 2026-12-12
 # Description: Sourced by the tests gate and the orphan gate. decl_commands FILE
 #              prints one record for each 'run' line of a test-roots file, as
-#              <lane><TAB><command>, with '-' for a plain 'run:' line and
-#              'pre-merge' for a 'run pre-merge:' line; a 'run' line with any
-#              other word before its colon is refused. decl_is_directive LINE
+#              <lane><TAB><command>, with '-' for a plain 'run:' line,
+#              'pre-merge' for a 'run pre-merge:' line and 'when:<patterns>'
+#              (the patterns space-separated) for a 'run when <pattern> ...:'
+#              line; a 'run' line with any other word before its colon is
+#              refused, as is 'run when:' with no pattern and a line carrying
+#              both 'pre-merge' and 'when'. decl_is_directive LINE
 #              says whether a line is a directive of the tests gate rather than
 #              a test root.
 ################################################################################
@@ -66,6 +69,23 @@ decl_commands() {
     case "$td_head" in
       run) td_lane="-" ;;
       "run pre-merge") td_lane="pre-merge" ;;
+      "run when"|"run when"[[:space:]]*)
+        # The patterns are kept as written, one space between them.
+        td_patterns="$(printf '%s' "$td_head" | sed 's/^run[[:space:]]*when//; s/^[[:space:]]*//' | tr -s '[:space:]' ' ')"
+        if [ -z "$td_patterns" ]; then
+          echo "REFUSED: a 'run when' line names no pattern: $td_line"
+          echo "Use 'run when <pattern> [<pattern> ...]: <command>', with at least one pattern."
+          td_status=1
+          continue
+        fi
+        td_lane="when:$td_patterns"
+        ;;
+      "run pre-merge when"|"run pre-merge when"[[:space:]]*)
+        echo "REFUSED: a 'run' line cannot carry both 'pre-merge' and 'when': $td_line"
+        echo "A 'run pre-merge:' line is the lane's and a 'run when <pattern>:' line is a push's; use one."
+        td_status=1
+        continue
+        ;;
       *)
         echo "REFUSED: a 'run' line the gate cannot use: $td_line"
         echo "Use 'run: <command>' or 'run pre-merge: <command>'. Any other word before the colon is refused."
@@ -83,7 +103,7 @@ decl_commands() {
 # same file does not take it for a path.
 decl_is_directive() {
   case "$1" in
-    run:*|"run pre-merge:"*|parallel:*|link:*) return 0 ;;
+    run:*|"run pre-merge:"*|"run when:"*|"run when "*|parallel:*|link:*) return 0 ;;
   esac
   return 1
 }

@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/skills/spec-gate/spec_gate.py
 # Created by: Ryan Severe
 # Created: 2026-11-06
-# Last Updated: 2026-12-02
+# Last Updated: 2026-12-12
 # Description: Refuses a spec - a ticket body or a factory SPEC.md - that is not in
 #              the spec format, naming every rule it breaks. Exit 0 passes, 1
 #              refuses, 2 could not check.
@@ -57,6 +57,8 @@ OK, REFUSED, UNCHECKED = 0, 1, 2
 REQUIRED = ("Problem", "Decided", "Touches", "Edge cases", "Done when", "Verify",
             "Verification class", "Escalate when", "Out of scope", "Open questions")
 TICKET_REQUIRED = ("Steps",)
+OPTIONAL = ("Structure",)
+STRUCTURE_LINES = ("Lands in", "Moves")
 ALIASES = {"fix": "Decided"}
 
 CATEGORIES = ("Empty or missing", "Boundary values", "Malformed or wrong type",
@@ -79,12 +81,12 @@ PLACEHOLDER_LINE = ("?", "...", "\u2026")
 
 
 def sections(text: str) -> tuple[dict[str, list[str]], list[str]]:
-    """The bodies of the required sections and of the sections ticket mode also requires,
-    each in the order given, and the Found note's lines.
+    """The bodies of the required sections, of the sections ticket mode also requires and of
+    the optional Structure section, each in the order given, and the Found note's lines.
 
     A section runs to the next `##` heading, or to a Found note, which closes a ticket
     body. A Found note leads with its date; a line that only starts with the word is
-    section content. A heading that is not a required section is kept out of every body.
+    section content. A heading that is not one of those sections is kept out of every body.
     """
     found: dict[str, list[str]] = {}
     notes: list[str] = []
@@ -95,7 +97,7 @@ def sections(text: str) -> tuple[dict[str, list[str]], list[str]]:
         if heading:
             title = heading.group(1)
             name = ALIASES.get(title.casefold()) or next(
-                (r for r in REQUIRED + TICKET_REQUIRED if r.casefold() == title.casefold()), None)
+                (r for r in REQUIRED + TICKET_REQUIRED + OPTIONAL if r.casefold() == title.casefold()), None)
             in_found = title.casefold() == "found"
             current = None
             if name:
@@ -170,6 +172,11 @@ def touches_format(body: str) -> list[tuple[str, str]]:
     return out
 
 
+def bare_na(rest: str) -> bool:
+    """True when the text is N/A and nothing else, with no reason after it."""
+    return rest[:3].casefold() == "n/a" and not rest[3:].lstrip(" :").strip()
+
+
 def edge_cases(body: str) -> list[tuple[str, str]]:
     out = []
     for category in CATEGORIES:
@@ -177,8 +184,25 @@ def edge_cases(body: str) -> list[tuple[str, str]]:
         rest = line.group(1).strip() if line else ""
         if not rest:
             out.append(("edge-case-missing", category))
-        elif rest[:3].casefold() == "n/a" and not rest[3:].lstrip(" :").strip():
+        elif bare_na(rest):
             out.append(("edge-case-no-reason", category))
+    return out
+
+
+def structure(body: str) -> list[tuple[str, str]]:
+    """The refusals a filled Structure section earns: each of its two lines present with text
+    after the colon, and a Moves line that reads N/A giving a reason. The lines may come in
+    either order, and may be bulleted or bold."""
+    out = []
+    for name in STRUCTURE_LINES:
+        line = re.search(rf"^[ \t]*(?:[-*][ \t]+)?\*{{0,2}}{re.escape(name)}[ \t]*:\*{{0,2}}(.*)$",
+                         body, re.I | re.M)
+        rest = line.group(1).strip() if line else ""
+        if not rest:
+            out.append(("structure-line", f"Structure has no `{name}:` line with text after "
+                                          "its colon"))
+        elif name == "Moves" and bare_na(rest):
+            out.append(("structure-no-reason", "Structure `Moves:` reads N/A with no reason"))
     return out
 
 
@@ -228,6 +252,13 @@ def check(text: str, mode: str) -> list[tuple[str, str]]:
                 out.append(("empty-section", name))
             else:
                 out.extend(content(name, body))
+    for body in found.get("Structure", []):
+        if not body.strip():
+            out.append(("empty-section", "Structure"))
+        else:
+            out.extend(structure(body))
+    if len(found.get("Structure", [])) > 1:
+        out.append(("duplicate-section", "Structure"))
     out.extend(("placeholder", line) for line in placeholders(text))
     return out
 

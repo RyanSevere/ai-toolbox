@@ -43,8 +43,9 @@ reused, and pass the path. It carries:
    identity); in a public repository, no profile names anywhere, and synthetic
    fixtures only; for a session at the highest effort, or with fan-out on: the usage
    stop from the profile's usage conventions, and how the session reads its usage.
-4. **Build steps**, in order, with the decisions already made. Anything left open is
-   a stop condition, not a choice for the worker.
+4. **Build steps**, in order, with the decisions already made, and the component files
+   the spec's `## Structure` gives. Anything left open is a stop condition, not a
+   choice for the worker.
 5. **Tests:** one failing-then-passing test per behaviour. **Paste the failing run;
    a report without it is incomplete.** Name the suite command, minus anything that
    cannot run locally, and name CI as the run of record for that part. Run locally

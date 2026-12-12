@@ -20,6 +20,13 @@
 #              and names it, except a push to the deploy branch, which runs it;
 #              TESTS_LANE=pre-merge runs only those lines. A 'run' line with any
 #              other word before its colon is refused before anything runs.
+#              A 'run when <pattern> ...: <command>' line runs only when the push
+#              changed a path some pattern matches (case-sensitive, '*' crosses
+#              '/'); otherwise it is named as skipped. Every line runs when the
+#              range is unknown, on the deploy branch, when the changed files
+#              cannot be listed, or when the push changed test-roots. A pattern
+#              matching no tracked file, 'run when:' with no pattern, and a line
+#              with both 'pre-merge' and 'when' are refused before anything runs.
 #              On a push to an existing branch other than the deploy branch, the
 #              suites see the push's own range only when the newest local report
 #              for the remote tip shows the tests gate passed; otherwise the range
@@ -343,14 +350,105 @@ if ! records="$(decl_commands "$decl_file")"; then
   exit 1
 fi
 
+# 'run when <pattern> ...: <command>' names what a line exercises. A push that changed
+# no path any pattern matches skips the line. A pattern is a glob over the repository-root
+# relative path, case-sensitive, where '*' crosses '/' (a case pattern does this, as
+# fnmatchcase does). An unknown is never a narrower selection: with no usable range, on the
+# deploy branch, with a changed-file listing that failed, or when the push changed the
+# declaring file itself, every line runs.
+when_state=""
+when_changed=""
+when_skipped=0
+when_tracked=""
+when_tracked_read=0
+
+# $1 pattern, $2 newline list of paths. Succeeds when a path matches the pattern.
+path_matches() {
+  while IFS= read -r pm_path; do
+    [ -n "$pm_path" ] || continue
+    # shellcheck disable=SC2254
+    case "$pm_path" in $1) return 0 ;; esac
+  done <<EOF
+$2
+EOF
+  return 1
+}
+
+refuse_when() {
+  echo "REFUSED: $decl has a 'run when' line the gate cannot use: $1"
+  echo "$2"
+  exit 1
+}
+
+# Refuses a pattern that matches no file the pushed commit tracks, as a declaration
+# that covers nothing is refused elsewhere: it reads as a suite that guards something.
+check_when_patterns() {
+  if [ "$when_tracked_read" -eq 0 ]; then
+    if ! when_tracked="$(cd "$tree" && git -c core.quotepath=off ls-files 2>/dev/null)"; then
+      refuse_when "$2" "The files the commit tracks could not be listed, so its patterns cannot be checked to match anything."
+    fi
+    when_tracked_read=1
+  fi
+  set -f
+  for cw_pattern in $1; do
+    if ! path_matches "$cw_pattern" "$when_tracked"; then
+      set +f
+      refuse_when "$2" "The pattern '$cw_pattern' does not match any file the pushed commit tracks. A pattern that matches nothing never runs the line."
+    fi
+  done
+  set +f
+}
+
+# Settles once whether the 'when' lines are judged on the changed files (narrow) or all run.
+decide_when() {
+  [ -z "$when_state" ] || return 0
+  when_state="all"
+  [ "$on_deploy_branch" -eq 0 ] || return 0
+  [ -n "$PUSH_LOCAL_SHA" ] || return 0
+  [ -n "$PUSH_REMOTE_SHA" ] || return 0
+  case "$PUSH_REMOTE_SHA" in *[!0]*) ;; *) return 0 ;; esac
+  if ! when_changed="$(git -c core.quotepath=off diff --name-only "$PUSH_REMOTE_SHA" "$PUSH_LOCAL_SHA" 2>/dev/null)"; then
+    return 0
+  fi
+  if printf '%s\n' "$when_changed" | grep -qxF "$decl"; then
+    return 0
+  fi
+  when_state="narrow"
+}
+
 # Which commands this run takes. A plain line always runs, except in lane mode, which
 # runs the lane's lines and nothing else. A lane line runs on a push to the deploy
-# branch, as every test does there, and otherwise is named and left for the lane.
+# branch, as every test does there, and otherwise is named and left for the lane. A
+# 'when' line is a push's, never the lane's.
 commands=""
 tab="$(printf '\t')"
 while IFS="$tab" read -r record_lane record_cmd; do
   [ -n "$record_lane" ] || continue
-  if [ "$record_lane" = "pre-merge" ]; then
+  if [ "${record_lane#when:}" != "$record_lane" ]; then
+    when_patterns="${record_lane#when:}"
+    check_when_patterns "$when_patterns" "run when $when_patterns: $record_cmd"
+    [ -z "$tests_lane" ] || continue
+    decide_when
+    when_runs=1
+    if [ "$when_state" = "narrow" ]; then
+      when_runs=0
+      set -f
+      for when_pattern in $when_patterns; do
+        if path_matches "$when_pattern" "$when_changed"; then
+          when_runs=1
+          break
+        fi
+      done
+      set +f
+    fi
+    if [ "$when_runs" -eq 1 ]; then
+      commands="$commands$record_cmd
+"
+    else
+      when_skipped=$((when_skipped + 1))
+      echo "skipped: $record_cmd (run when $when_patterns: nothing the push changed matched them)"
+    fi
+  elif [ "$record_lane" = "pre-merge" ]; then
     if [ -n "$tests_lane" ] || [ "$on_deploy_branch" -eq 1 ]; then
       commands="$commands$record_cmd
 "
@@ -381,6 +479,8 @@ fi
 if [ -z "$commands" ]; then
   if [ -n "$tests_lane" ]; then
     echo "$decl declares no pre-merge lane command. Nothing to run."
+  elif [ "$when_skipped" -gt 0 ]; then
+    echo "Every declared test command was skipped or is left for the pre-merge lane. Nothing to run."
   else
     echo "Every declared test command is left for the pre-merge lane. Nothing to run."
   fi

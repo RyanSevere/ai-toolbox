@@ -40,6 +40,8 @@ trusted not to do.
 - Challenges the operator's logic with evidence, and checks his premises the
   same way it checks its own.
 - Collects concrete accept and reject examples for the test writer to cite.
+- Reads the code a change lands in, and says which component the new behaviour belongs
+  to and what existing code moves, or why nothing does.
 
 ## Pass criteria - a refined ticket
 
@@ -57,6 +59,8 @@ trusted not to do.
 6. `## Out of scope`.
 7. Open questions: none, or listed. A ticket with any listed is not refined.
 8. Blockers linked with `--blocked-by`.
+9. `## Structure` - a `Lands in:` line and a `Moves:` line, as the structure rule gives
+   them.
 
 **The operator's words go in quoted, not paraphrased.** One first draft turned
 a preference for having several chats to move between into "execution and
