@@ -141,14 +141,16 @@ unanswered item and reposts them in the most recent response as fresh items.
 - On moving to `needs you` from any other prefix the last reply set, re-ask every
   operator item still unanswered from earlier turns, mini turns included. The
   turn's own `working` does not count as a move.
-- Each goes in as a fresh DC, numbered from DC1, in that one reply.
+- Each goes in as a fresh DC, in that one reply, numbered as the response-shape spec
+  numbers that reply: from DC1 after an operator message, and above the previous
+  reply's highest DC in a continuation reply.
 - An item is unanswered until an operator message answers it.
 - Two unanswered items that ask the same thing merge into one DC that cites both.
 
 ## Rotation
 
 Rotate under the `handoff` skill's triggers ("When the conversation has been
-summarised"), at its clean stopping point. This skill adds two triggers and one hold:
+summarised"), at its clean stopping point. This skill adds two triggers, one hold and one fallback:
 
 - **Context fill at 500k.** The orchestrator's digest flags it.
 - **A parked session rotates when it unparks,** before it starts work, whatever its
@@ -156,6 +158,8 @@ summarised"), at its clean stopping point. This skill adds two triggers and one 
 - **No rotation while Remote Control is on.** A trigger that fires in bio, local remote or away mode
   writes the seed, but no successor starts until desk mode. The app does not allow a
   session start then.
+- **A refused start.** If the app refuses to start the successor, follow the Claude
+  Code rule's "Handing off" step 1: propose it as a card.
 
 The pickup prompt is the `handoff` skill's template, filled in as that skill says,
 and names this skill on its role-skill line.
@@ -221,7 +225,7 @@ operator's turn. For a primary that means:
 
 - A next step only the operator's next prompt can start is either started or asked
   as a numbered DC. A turn with neither is a stall the operator has to notice.
-- While a push, rollout hold, CI run or other session is pending, hand agent-ready
+- While a push, rollout or release hold, CI run or other session is pending, hand agent-ready
   tickets to workers and refine the next tickets: a primary that sits `pending push`
   with an agent-ready ticket unclaimed wastes the wait. Only the push waits;
   commits carry on.
@@ -241,8 +245,8 @@ not a real decision.
 - **Incidental findings** get a verdict out loud, as `AGENTS.md` ("Conduct") says,
   and a tangent goes to a session of its own as `.claude/rules/claude-code.md`
   ("Tangents") says. Before proposing a ticket, search the tracker for a duplicate,
-  check the other workstreams' exchanges, and check whether a pending rollout fixes
-  it. Claude Code only: ask the orchestrator by message whether another chat already
+  check the other workstreams' exchanges, and check whether a pending rollout or
+  rules release fixes it. Claude Code only: ask the orchestrator by message whether another chat already
   has it; elsewhere, read the other exchanges.
   <!-- requires: tracker.query -->
   Run the duplicate search through {{tracker.query}}.

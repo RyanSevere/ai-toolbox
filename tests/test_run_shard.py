@@ -230,6 +230,81 @@ class RootOption(unittest.TestCase):
                 self.assertNotIn("selected:", done.stdout)
 
 
+class AddedClassNotice(unittest.TestCase):
+    """A push that adds a test class the map has never seen is named, apart from the classes
+    that were already unmapped before it. The repository has one mapped class, one older
+    unmapped class, and a base commit the pushes below are measured from."""
+
+    def setUp(self):
+        import os
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = Path(self._tmp.name) / "repo"
+        self.tests = self.repo / "tests"
+        self.tests.mkdir(parents=True)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.add_class("test_mapped.py", "Mapped")
+        self.add_class("test_older.py", "Older")
+        (self.tests / "depmap.json").write_text('{"test_mapped.Mapped": []}\n', encoding="utf-8")
+        self.base = self.commit("base")
+
+    def git(self, *args: str) -> str:
+        import subprocess
+
+        return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", *args), cwd=self.repo, env=self.env,
+                              check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+
+    def commit(self, message: str) -> str:
+        if not (self.repo / ".git").exists():
+            self.git("init", "--quiet", "-b", "main")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def add_class(self, module: str, name: str) -> None:
+        (self.tests / module).write_text(
+            f"import unittest\n\n\nclass {name}(unittest.TestCase):\n"
+            "    def test_it(self):\n        pass\n", encoding="utf-8")
+
+    def push_output(self) -> list[str]:
+        """The suite's output lines for a push of HEAD from the base commit."""
+        import subprocess
+
+        env = {**self.env, "PUSH_LOCAL_SHA": self.git("rev-parse", "HEAD"),
+               "PUSH_REMOTE_SHA": self.base}
+        shard = Path(run_shard.__file__).resolve()
+        done = subprocess.run((sys.executable, "-B", str(shard), "--tests", str(self.tests), "1/1"),
+                              cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout.splitlines()
+
+    def test_a_push_that_adds_an_unmapped_class_names_it_and_the_refresh_command(self):
+        """Intent: ai-toolbox#268 Done when 1 - a push that adds a test class absent from the
+        map names that class and the command to refresh the map. A line naming Fresh and not the
+        older unmapped class, other than a 'timing:' line, is the notice for this push; the
+        existing 'selected:' line lists both, so it does not count."""
+        self.add_class("test_fresh.py", "Fresh")
+        self.commit("adds a class")
+        notice = [ln for ln in self.push_output()
+                  if "test_fresh.Fresh" in ln and "test_older.Older" not in ln
+                  and not ln.startswith("timing:")]
+        self.assertTrue(notice, "no line names the added class apart from the older one")
+        self.assertTrue(any("tests/run_shard.py --map" in ln for ln in notice), notice)
+
+    def test_a_push_that_adds_no_class_prints_no_new_class_notice(self):
+        """Intent: ai-toolbox#268 Done when 2 - a push that adds no class, with older unmapped
+        classes present, prints no new-class notice. Only the existing 'selected:' line may
+        mention the older class or the refresh command. This passes before the change, since
+        it guards against a notice printed on every push."""
+        (self.tests / "notes.txt").write_text("not a test\n", encoding="utf-8")
+        self.commit("adds no class")
+        lines = [ln for ln in self.push_output() if not ln.startswith(("selected:", "timing:"))]
+        self.assertFalse([ln for ln in lines if "--map" in ln or "test_older" in ln], lines)
+
+
 class ProfileModuleShadowing(unittest.TestCase):
     """ai-toolbox#92: a profile test module named like a core one must still be the one run."""
 

@@ -85,7 +85,33 @@ the target holds. Anything that tests for a stamp accepts both.
 
 ---
 
+## Pulling a release
+
+A profile that sets `rollout.release_tag` in `profile.yaml` marks a release by tagging a
+commit, and each repository pulls it. A profile without the setting skips this section.
+
+To update a repository, on the branch being worked on:
+
+1. `git -C <profile> fetch --tags`. `--pull` reads the profile checkout's local tags, so
+   without the fetch it renders an older release.
+2. `python <profile>/core/sync.py --pull`.
+
+`--pull` commits one `Sync rules: <tag>` on the current branch and never pushes. What it
+refuses (uncommitted changes, a detached HEAD, a wrong `rules.profile-path`, no matching
+tag or target) is the "Pulling" list in the README's "Rules by pull" section.
+
+The pre-push freshness check compares the repository's stamp with the newest release tag.
+On the deploy branch it refuses a push that is behind, or that cannot be told current. On
+any other branch it warns. Unknown is never read as current. The README's table under
+"Freshness at push" has each outcome.
+
+---
+
 ## Rolling out to every target
+
+With `rollout.release_tag` set, a rollout is for an urgent release only, and the profile
+states how many repositories it pushes at once, passed as `--parallel`. Without the setting,
+a rollout is how every change arrives.
 
 `python core/sync.py --profile . --rollout "<subject>" [--push] [--break-lock] [--ff-behind]` renders and
 commits every target in `profile.yaml` not marked `skip:`, in one run.
@@ -165,8 +191,9 @@ all-targets job runs only when dispatched this way, or by hand. On the profile
 repository's push before a rollout, every target is one render behind by
 design, so a run on that push could only report a guaranteed failure. If `gh`
 is missing or the trigger fails, the rollout prints `[WARN] drift check not
-triggered: <why>` and its exit code is unchanged; trigger it by hand. Nothing
-checks a target between rollouts yet.
+triggered: <why>` and its exit code is unchanged; trigger it by hand. Between
+rollouts, a profile that sets `rollout.release_tag` has the pre-push freshness check
+(see "Pulling a release"); without the setting, nothing checks a target.
 
 ---
 

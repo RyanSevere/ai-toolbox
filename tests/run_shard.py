@@ -4,14 +4,16 @@
 # Path: {PROJECT_ROOT}/tests/run_shard.py
 # Created by: Ryan Severe
 # Created: 2026-09-28
-# Last Updated: 2026-11-24
+# Last Updated: 2026-12-12
 # Description: Runs one shard of the test suite: every test class under tests/,
 #              assigned longest-first to the lightest shard by the times in
 #              shard_weights.json, and this process runs shard K. Each class
 #              lands in exactly one shard by construction, so a new class can
 #              never go unrun the way a list of names would let it; stale
 #              weights cost speed, never coverage. --measure rewrites the
-#              weights. The tests gate runs the shards in parallel.
+#              weights. The tests gate runs the shards in parallel. On a push
+#              it also prints one 'new-classes:' line naming the classes the
+#              push added outside the selection map; report-only.
 ################################################################################
 # ===========================================================================
 #
@@ -216,6 +218,10 @@ def main(argv: list[str]) -> int:
         top = select_tests.toplevel(select_tests.ROOT)
         where = PurePath(os.path.relpath(select_tests.ROOT, top)).as_posix() if top else "the root"
         print(selected_line(len(chosen), len(found), changed, forced, unmapped, where))
+        notice = added_notice(unmapped, os.environ.get("PUSH_LOCAL_SHA", ""),
+                              os.environ.get("PUSH_REMOTE_SHA", ""), top, TESTS)
+        if notice:
+            print(notice)
     mine = assign(sorted(chosen), total, load_weights())[index - 1]
     print(f"shard {index}/{total}: {len(mine)} class(es)")
 
@@ -242,6 +248,56 @@ def slowest(times: dict[str, float]) -> list[str]:
     the gate report, so the report says what a push ran."""
     ranked = sorted(times.items(), key=lambda kv: -kv[1])
     return [f"timing: {seconds:7.2f} s  {name}" for name, seconds in ranked]
+
+
+def classes_at(sha: str, top: Path, folder: Path) -> set[str] | None:
+    """The module.Class names the test files under folder define at a commit, read from the
+    commit's own text without importing it, or None when git cannot say. Every class found by
+    name counts, test case or not: a name seen at the commit is never reported as added."""
+    import ast
+    import fnmatch
+    import subprocess
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(("git", *args), cwd=top, capture_output=True, text=True, timeout=60)
+
+    try:
+        rel = folder.resolve().relative_to(top.resolve()).as_posix()
+        listed = git("ls-tree", "-r", "--name-only", sha, "--", rel)
+        if listed.returncode != 0:
+            return None
+        found: set[str] = set()
+        for path in listed.stdout.splitlines():
+            if not fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], "test*.py"):
+                continue
+            text = git("show", f"{sha}:{path}")
+            if text.returncode != 0:
+                return None
+            module = path[len(rel):].lstrip("/")[:-3].replace("/", ".")
+            found.update(f"{module}.{node.name}" for node in ast.walk(ast.parse(text.stdout))
+                         if isinstance(node, ast.ClassDef))
+        return found
+    except (OSError, ValueError, SyntaxError, subprocess.SubprocessError):
+        return None
+
+
+def added_notice(unmapped: list[str], local: str, remote: str, top: Path | None,
+                 folder: Path) -> str | None:
+    """The 'new-classes:' line for the classes this push added outside the map, as against
+    those already unmapped before it. None when there is nothing to say: no push, no unmapped
+    class, or no added one. A range that cannot be compared says so rather than naming none."""
+    if not unmapped or not local:
+        return None
+    before = classes_at(remote, top, folder) if top and remote.strip("0") else None
+    if before is None:
+        return ("new-classes: the classes this push added outside the map could not be "
+                "determined, no usable remote commit to compare with; run tests/run_shard.py --map")
+    added = sorted(name for name in unmapped if name not in before)
+    if not added:
+        return None
+    shown = ", ".join(added[:10]) + (f" and {len(added) - 10} more" if len(added) > 10 else "")
+    return (f"new-classes: this push added {len(added)} class(es) outside the map: {shown}; "
+            "refresh it with tests/run_shard.py --map")
 
 
 def selected_line(chosen: int, total: int, changed: set[str] | None,

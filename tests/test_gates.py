@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-12-07
+# Last Updated: 2026-12-12
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -998,6 +998,143 @@ class Tests(GateCase):
                       result.stdout)
         self.assertEqual(self.largest_count(), 1, result.stdout)
 
+    # --- the start order follows times from the newest local push report ---
+
+    NO_TIMES = "tests: no earlier times, declared order"
+
+    def start_order_suite(self, parallel: str = "parallel: 2") -> list[str]:
+        """Three commands that record when they start, A B C in declared order. A and B
+        wait half a second before recording and C does not, so with two slots C records
+        first only if it was started in the first wave, and last if it waited for a slot."""
+        commands = [
+            "sleep 0.5 ; echo A >> order.txt ; sleep 1",
+            "sleep 0.5 ; echo B >> order.txt ; sleep 1",
+            "echo C >> order.txt ; sleep 1",
+        ]
+        self.write(".github/test-roots", parallel + "\n" + "".join(f"run: {c}\n" for c in commands))
+        self.commit()
+        return commands
+
+    def local_report(self, times: dict[str, int], name: str = "gate-report/20261201-100000/" + "a" * 40,
+                     text: str | None = None) -> None:
+        """Stores a push report, as the hook does, giving each command its time in seconds."""
+        detail = " ".join(f"run: {cmd}   pass ({secs} s)" for cmd, secs in times.items())
+        (self.repo / "r.json").write_text(
+            text if text is not None else json.dumps({"gates": {"tests": {
+                "status": "pass", "seconds": 1, "detail": detail}}}),
+            encoding="utf-8", newline="\n")
+        blob = self.git("hash-object", "-w", "r.json")
+        # Bytes in: text mode would turn the newline mktree reads into CR LF.
+        tree = subprocess.run(["git", "mktree"], cwd=self.repo, capture_output=True,
+                              input=f"100644 blob {blob}\treport.json\n".encode("utf-8"),
+                              check=True).stdout.decode("utf-8").strip()
+        obj = self.git("commit-tree", tree, "-m", "report")
+        self.git("update-ref", f"refs/tags/{name}", obj)
+        (self.repo / "r.json").unlink()
+
+    def started(self) -> list[str]:
+        return (self.repo / "order.txt").read_text(encoding="utf-8").split()
+
+    def helper_spy(self) -> tuple[str, Path]:
+        """A PATH folder whose python and python3 log each call and then fail, and the log."""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        log = folder / "calls.log"
+        for name in ("python", "python3"):
+            path = folder / name
+            path.write_text(f'#!/bin/sh\necho called >> "{log.as_posix()}"\nexit 127\n',
+                            encoding="utf-8", newline="\n")
+            path.chmod(0o755)
+        return str(folder), log
+
+    def test_the_command_with_the_longest_earlier_time_starts_first(self):
+        """Intent: #282. A slow suite declared last must not wait for a slot."""
+        commands = self.start_order_suite()
+        self.local_report(dict(zip(commands, (1, 2, 3))))
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.started(), ["C", "B", "A"], result.stdout)
+        self.assertNotIn(self.NO_TIMES, result.stdout)
+
+    def test_the_report_section_lists_commands_in_declared_order_whatever_the_start_order(self):
+        """Intent: #282. Only the start order changes."""
+        commands = self.start_order_suite()
+        self.local_report(dict(zip(commands, (1, 2, 3))))
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        places = [result.stdout.index(f"run: {c}") for c in commands]
+        self.assertEqual(places, sorted(places), result.stdout)
+        self.assertIn("ran 3 command(s), at most 2 at once", result.stdout)
+
+    def test_a_lane_report_does_not_set_the_order(self):
+        """Intent: #282. A lane report is not a push report."""
+        commands = self.start_order_suite()
+        self.local_report(dict(zip(commands, (3, 2, 1))))
+        self.local_report(dict(zip(commands, (1, 2, 3))), name="gate-report/20261205-100000/"
+                          + "b" * 40 + "-pre-merge")
+        result = self.run_gate()
+        self.assertEqual(self.started()[-1], "C", result.stdout)
+
+    def test_no_report_tag_keeps_declared_order_and_says_so(self):
+        """Intent: #282. With C started last it records last."""
+        self.start_order_suite()
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.started()[-1], "C", result.stdout)
+        self.assertIn(self.NO_TIMES, result.stdout)
+
+    def test_an_unreadable_report_keeps_declared_order_and_says_so(self):
+        """Intent: #282."""
+        self.start_order_suite()
+        self.local_report({}, text='{"gates": {')
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.started()[-1], "C", result.stdout)
+        self.assertIn(self.NO_TIMES, result.stdout)
+
+    def test_no_usable_python_keeps_declared_order_and_says_so(self):
+        """Intent: #282. The helper is an aid; the gate's verdict never depends on it."""
+        commands = self.start_order_suite()
+        self.local_report(dict(zip(commands, (1, 2, 3))))
+        spy, log = self.helper_spy()
+        result = self.run_gate(path_prefix=spy)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.started()[-1], "C", result.stdout)
+        self.assertIn(self.NO_TIMES, result.stdout)
+        self.assertTrue(log.exists(), "the helper was looked for")
+
+    def test_serial_runs_never_call_the_helper(self):
+        """Intent: #282. 'parallel: no', a cap of 1 and no parallel line read no times."""
+        for line in ("parallel: no", "parallel: 1", ""):
+            with self.subTest(line=line):
+                (self.repo / "order.txt").unlink(missing_ok=True)
+                commands = self.start_order_suite(line)
+                self.local_report(dict(zip(commands, (1, 2, 3))))
+                spy, log = self.helper_spy()
+                result = self.run_gate(path_prefix=spy)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(log.exists(), "the helper was called")
+                self.assertNotIn(self.NO_TIMES, result.stdout)
+                self.assertEqual(self.started(), ["A", "B", "C"])
+
+    def test_a_lane_run_never_calls_the_helper(self):
+        """Intent: #282. Ordering inside a lane run is out of scope."""
+        commands = ["echo A >> order.txt", "echo B >> order.txt"]
+        self.write(".github/test-roots", "parallel: 2\n" + "".join(
+            f"run pre-merge: {c}\n" for c in commands))
+        self.commit()
+        self.local_report(dict(zip(commands, (1, 2))))
+        spy, log = self.helper_spy()
+        env = {k: v for k, v in os.environ.items() if k != "TESTS_LANE"}
+        env["TESTS_LANE"] = "pre-merge"
+        env["PATH"] = spy + os.pathsep + str(Path(SH).parent) + os.pathsep + env.get("PATH", "")
+        result = subprocess.run([SH, (GATES / "tests.sh").as_posix()], cwd=self.repo,
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(sorted(self.started()), ["A", "B"])
+        self.assertFalse(log.exists(), "the helper was called")
+        self.assertNotIn(self.NO_TIMES, result.stdout)
+
     def worktree_lines(self) -> int:
         return len(self.git("worktree", "list").splitlines())
 
@@ -1363,12 +1500,32 @@ class Typecheck(GateCase):
 
 
 def path_without(*tools: str, python: bool = True) -> str | None:
-    """A PATH holding only the shell, git and (optionally) python, or None where one of
-    `tools` lives in one of those folders and so cannot be taken away."""
+    """A PATH holding only the shell, git (with its own executable folders) and
+    (optionally) python, or None where one of `tools` lives in one of those folders and
+    so cannot be taken away."""
     dirs: list[str] = []
-    for exe in (SH, shutil.which("python") if python else None, shutil.which("git")):
+    for exe in (SH, shutil.which("python") if python else None):
         if exe and str(Path(exe).parent) not in dirs:
             dirs.append(str(Path(exe).parent))
+    try:
+        proc = subprocess.run(
+            ["git", "--exec-path"], capture_output=True, text=True, timeout=10
+        )
+        out = proc.stdout.strip() if proc.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    if out:
+        exec_dir = Path(out)
+        for folder in (exec_dir, exec_dir.parent.parent / "bin"):
+            if (
+                folder.is_dir()
+                and str(folder) not in dirs
+                and not shutil.which("python", path=str(folder))
+            ):
+                dirs.append(str(folder))
+    git = shutil.which("git")
+    if git and str(Path(git).parent) not in dirs:
+        dirs.append(str(Path(git).parent))
     path = os.pathsep.join(dirs)
     if any(shutil.which(tool, path=path) for tool in tools):
         return None
@@ -1852,6 +2009,22 @@ class SelfRender(GateCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("no python that can import yaml", result.stdout)
 
+    def test_git_that_cannot_run_is_refused_never_passed(self):
+        sha = self.profile(self.PASSING_SYNC)
+        shell_dir = str(Path(SH).parent)
+        if shutil.which("git", path=shell_dir):
+            self.skipTest("git lives beside sh here; cannot hide it")
+        with unittest.mock.patch.dict(os.environ, {"PATH": shell_dir}):
+            result = self.run_gate(sha)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("REFUSED: git cannot read commit", result.stdout)
+
+    def test_a_commit_git_cannot_read_is_refused(self):
+        self.profile(self.PASSING_SYNC)
+        result = self.run_gate("0" * 40)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("REFUSED: git cannot read commit", result.stdout)
+
     @unittest.skipUnless(PYTHON_HAS_YAML, "python cannot import yaml")
     def test_rendered_copies_that_match_pass(self):
         result = self.run_gate(self.profile(self.PASSING_SYNC))
@@ -1876,13 +2049,6 @@ class SelfRender(GateCase):
         self.write("core/sync.py", self.FAILING_SYNC)
         result = self.run_gate(sha)
         self.assertEqual(result.returncode, 0, result.stdout)
-
-    @unittest.skipUnless(PYTHON_HAS_YAML, "python cannot import yaml")
-    def test_a_hex_commit_the_repo_does_not_hold_is_not_applicable(self):
-        self.profile(self.PASSING_SYNC)
-        result = self.run_gate("0123456789abcdef0123456789abcdef01234567")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("Not a profile source repository", result.stdout)
 
 
 class TestProvenance(GateCase):
@@ -2365,6 +2531,156 @@ class PrePushReport(PrePushCase):
         self.assertGreaterEqual(report["gates"]["slow"]["seconds"], 1)
         self.assertIn("seconds", report["gates"]["quick"])
         self.assertGreaterEqual(report["seconds"], report["gates"]["slow"]["seconds"])
+
+    STEP_NAMES = {"prune", "consent", "freshness", "enabled_lists", "gate_overhead", "remainder"}
+
+    def slow_ls_remote(self, seconds: int) -> str:
+        """A git shim for PATH whose ls-remote, the freshness check's one call, sleeps first."""
+        shim = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, shim, ignore_errors=True)
+        real = Path(shutil.which("git")).as_posix()
+        (shim / "git").write_text(
+            f'#!/bin/sh\n[ "$1" = ls-remote ] && sleep {seconds}\nexec "{real}" "$@"\n',
+            encoding="utf-8", newline="\n")
+        (shim / "git").chmod(0o755)
+        return str(shim)
+
+    def push_with_shim(self, sha: str, shim: str):
+        """push(), with the shim first on PATH."""
+        hook = (GATES.parent / "pre-push.sh").as_posix()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["PATH"] = shim + os.pathsep + str(Path(SH).parent) + os.pathsep + env["PATH"]
+        return subprocess.run([SH, hook, "origin"], cwd=self.repo, env=env, text=True,
+                              capture_output=True, timeout=120,
+                              input=f"refs/heads/feature {sha} refs/heads/feature {'0' * 40}\n")
+
+    def checked_freshness(self, *, consent: bool = False) -> None:
+        """Turn on the freshness check, and with `consent` the consent check, for this repo."""
+        values = {"deploy_branch": "main", "identity_email": "t@t", "release_tag": "v*",
+                  "profile_remote": self.remote.as_posix()}
+        if consent:
+            self.write("consent.py", "import sys\nsys.exit(0)\n")
+            values["consent_check"] = "consent.py"
+        self.gate_config(**values)
+
+    def steps_of(self, report: dict) -> dict:
+        self.assertIn("steps", report, "the report has no steps object")
+        self.assertIsInstance(report["steps"], dict)
+        return report["steps"]
+
+    def test_report_records_seconds_for_each_step_that_ran(self):
+        """Intent: #251Done when 1. A freshness check slowed to 2 s by a stand-in
+        reads 2 s or more in steps, and every step is a whole number of seconds."""
+        self.checked_freshness()
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        sha = self.commit()
+
+        result = self.push_with_shim(sha, self.slow_ls_remote(2))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = self.steps_of(self.reports()[0])
+        self.assertGreaterEqual(steps.get("freshness", 0), 2, steps)
+        for name in ("prune", "enabled_lists", "gate_overhead", "remainder"):
+            self.assertIn(name, steps)
+        for name, value in steps.items():
+            with self.subTest(step=name):
+                self.assertIs(type(value), int, steps)
+
+    def test_steps_and_gates_add_up_to_the_total(self):
+        """Intent: #251Done when 2. The steps and the gates sum to seconds within
+        the one-second grain, with a slow gate and a slow freshness check in the run."""
+        self.checked_freshness()
+        self.write(".githooks/gates/slow.sh", "sleep 1\necho slept\n")
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick", "slow")
+        sha = self.commit()
+
+        result = self.push_with_shim(sha, self.slow_ls_remote(1))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.reports()[0]
+        accounted = sum(self.steps_of(report).values()) + sum(
+            gate["seconds"] for gate in report["gates"].values())
+        self.assertLessEqual(abs(report["seconds"] - accounted), 1, report)
+
+    def test_a_step_that_did_not_run_is_absent_not_zero(self):
+        """Intent: #251Edge cases. With no consent script and no release-tag line,
+        consent and freshness are absent from steps, and the steps that did run are there."""
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        sha = self.commit()
+
+        result = self.push(sha, "feature")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = self.steps_of(self.reports()[0])
+        for name in ("prune", "enabled_lists", "gate_overhead", "remainder"):
+            self.assertIn(name, steps)
+        self.assertNotIn("consent", steps)
+        self.assertNotIn("freshness", steps)
+
+    @unittest.skipUnless(PYTHON_HAS_YAML, "the hook's consent check needs a python with yaml")
+    def test_the_steps_carry_exactly_the_six_names(self):
+        """Intent: #251Decided and Done when 4. With every step run, the names are
+        prune, consent, freshness, enabled_lists, gate_overhead and remainder, and no other."""
+        self.checked_freshness(consent=True)
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        sha = self.commit()
+
+        result = self.push(sha, "feature")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.steps_of(self.reports()[0])), self.STEP_NAMES)
+
+    def test_a_push_of_two_refs_carries_the_steps_so_far(self):
+        """Intent: #251Edge cases. A push of two branches publishes two reports, and
+        the second carries the steps so far, as seconds does: a freshness check slowed to
+        2 s on each ref reads 4 s or more in the second report, and each report adds up."""
+        self.checked_freshness()
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        first = self.commit("first")
+        self.write("second.txt")
+        second = self.commit("second")
+        hook = (GATES.parent / "pre-push.sh").as_posix()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["PATH"] = (self.slow_ls_remote(2) + os.pathsep + str(Path(SH).parent)
+                       + os.pathsep + env["PATH"])
+        zero = "0" * 40
+
+        result = subprocess.run(
+            [SH, hook, "origin"], cwd=self.repo, env=env, text=True, capture_output=True,
+            timeout=120, input=(f"refs/heads/one {first} refs/heads/one {zero}\n"
+                                f"refs/heads/two {second} refs/heads/two {zero}\n"))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        by_commit = {report["commit"]: report for report in self.reports()}
+        self.assertEqual(set(by_commit), {first, second})
+        self.assertGreaterEqual(self.steps_of(by_commit[second]).get("freshness", 0), 4,
+                                by_commit[second])
+        for report in by_commit.values():
+            accounted = sum(self.steps_of(report).values()) + sum(
+                gate["seconds"] for gate in report["gates"].values())
+            self.assertLessEqual(abs(report["seconds"] - accounted), 1, report)
+
+    def test_the_output_ends_with_the_publish_time_and_no_report_holds_it(self):
+        """Intent: #251Decided and Done when 5. The hook's last line on stderr names the
+        publish step and its seconds, and no report carries a publish entry. stderr, because
+        the publish push's own git output lands there and the line has to follow it."""
+        self.write(".githooks/gates/quick.sh", "echo quick\n")
+        self.enabled("quick")
+        sha = self.commit()
+
+        result = self.push(sha, "feature")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line for line in result.stderr.splitlines() if line.strip()]
+        self.assertRegex(lines[-1], r"publish.*\b\d+s\b", lines[-3:])
+        reports = self.reports()
+        self.assertEqual(len(reports), 1)
+        self.assertNotIn("publish", json.dumps(reports[0]))
 
 
 @unittest.skipIf(SH is None, "no POSIX shell available; not reporting a pass")
@@ -3380,6 +3696,51 @@ class PrePushRangeAfterFailure(PrePushCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         tests = self.result_for(c2)
         self.assertEqual(tests["status"], "fail", tests)
+
+
+class TestsAddedClassNotice(GateCase):
+    """ai-toolbox#268: the tests gate carries the shard runner's notice of the test classes a
+    push added outside the map, and the notice only warns. The suite here is the real shard
+    runner, run over a small repository with one mapped class."""
+
+    gate = "tests"
+    config_dir = ".github"
+
+    def setUp(self):
+        super().setUp()
+        runner = (ROOT / "tests" / "run_shard.py").as_posix()
+        self.write(".github/test-roots",
+                   f'tests\nrun: "{Path(sys.executable).as_posix()}" -B "{runner}" --tests tests 1/1\n')
+        self.add_class("test_mapped.py", "Mapped")
+        self.write("tests/depmap.json", '{"test_mapped.Mapped": []}\n')
+        self.base = self.commit("base")
+
+    def add_class(self, module: str, name: str) -> None:
+        self.write(f"tests/{module}", f"import unittest\n\n\nclass {name}(unittest.TestCase):\n"
+                                      "    def test_it(self):\n        pass\n")
+
+    def test_an_unknown_range_says_the_new_classes_could_not_be_determined(self):
+        """Intent: ai-toolbox#268 Done when 3 - an unknown range prints that the new classes
+        could not be determined, rather than naming none."""
+        self.add_class("test_fresh.py", "Fresh")
+        head = self.commit("adds a class")
+        result = self.run_gate(head, "0" * 40)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("could not be determined", result.stdout)
+
+    def test_the_notice_never_changes_the_pushes_result(self):
+        """Intent: ai-toolbox#268 Done when 4 - the notice warns and never fails the push: a
+        push that adds an unmapped class and passes its tests passes, and names the class."""
+        self.add_class("test_fresh.py", "Fresh")
+        head = self.commit("adds a class")
+        result = self.run_gate(head, self.base)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # The existing 'selected:' line already lists every unmapped class; it is not the notice.
+        notice = [ln for ln in result.stdout.splitlines()
+                  if "test_fresh.Fresh" in ln and "tests/run_shard.py --map" in ln
+                  and "not in the map" not in ln]
+        self.assertTrue(notice, result.stdout)
+        self.assertIn("declared test command(s) passed", result.stdout)
 
 
 # The base classes hold no test of their own and must not run as cases.
