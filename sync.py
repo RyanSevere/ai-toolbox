@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/sync.py
 # Created by: Ryan Severe
 # Created: 2026-09-14
-# Last Updated: 2026-11-29
+# Last Updated: 2026-12-12
 # Description: Renders the core and a profile's seeds into a consuming repository's
 #              per-tool formats and stamps each output with the source SHA.
 #              Dry-run by default; --write applies. Never writes Tier 3.
@@ -1801,6 +1801,10 @@ def unbuilt_answers(answers: dict[str, str], questions: dict[str, Questions],
 
 CONVENTIONS_MARKER = "<!-- CONVENTIONS -->"
 
+# Rendered questions whose answer a profile may leave out: unanswered, one writes no section
+# and is not reported. Every other rendered question is written as "Not answered" and reported.
+OPTIONAL_CONVENTIONS = frozenset({"usage.stop"})
+
 
 def conventions(answers: dict[str, str], questions: dict[str, Questions]
                 ) -> list[tuple[str, str, list[str]]]:
@@ -1817,6 +1821,8 @@ def conventions(answers: dict[str, str], questions: dict[str, Questions]
         for question, ask in entry.asks:
             key = f"{stem}.{question}"
             answer = answers.get(key)
+            if answer is None and key in OPTIONAL_CONVENTIONS:
+                continue
             if answer is None:
                 missing.append(key)
                 answer = f"Not answered: `{key}` has no answer in this profile."

@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_sync.py
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-11-26
+# Last Updated: 2026-12-12
 # Description: Tests for sync.py - the renderer that decides what every AI
 #              session in the estate reads. Covers build_plan over every real
 #              manifest target, exclude validation, the hand-owned guard, stamp
@@ -6146,6 +6146,44 @@ class LayerSkills(unittest.TestCase):
         bound = self.usage_plan({"usage.read": {"skill": "example-asker"}}, self.USAGE_ANSWERS)
         self.assertEqual(bound.unbuilt, [])
 
+    STOP_ANSWER = "Eighty percent used, set each morning and sent to each session."
+
+    def test_a_usage_stop_answer_renders_into_the_usage_conventions_rule(self):
+        """Intent: the usage stop ticket's Done when. A profile's answer to usage.stop
+        renders into its usage conventions, in the on-demand path and the Cursor path."""
+        try:
+            plan = self.usage_plan({"usage.read": {"skill": "example-asker"}},
+                                   {**self.USAGE_ANSWERS, "usage.stop": self.STOP_ANSWER})
+        except sync.SyncError as error:
+            self.fail(f"a usage.stop answer was refused: {error}")
+        for path in (self.USAGE_RULE, ".cursor/rules/usage-conventions.mdc"):
+            with self.subTest(path=path):
+                self.assertIn(path, plan)
+                self.assertIn(self.STOP_ANSWER, plan[path])
+
+    def test_an_unanswered_usage_stop_adds_no_section_and_no_report(self):
+        """Intent: the usage stop ticket's Done when and its 2026-12-12 ruling. With
+        usage.read bound and no usage.stop answer, the rule holds no stop text and no
+        Not answered line for it, and render does not report it. This passes before the
+        change: it guards that the exception, once made, leaves no trace for stop."""
+        plan = self.usage_plan({"usage.read": {"skill": "example-asker"}}, self.USAGE_ANSWERS)
+        self.assertNotIn("usage.stop", plan.unanswered)
+        for path in (self.USAGE_RULE, ".cursor/rules/usage-conventions.mdc"):
+            with self.subTest(path=path):
+                self.assertIn(path, plan)
+                self.assertNotIn("usage.stop", plan[path])
+                self.assertNotIn(self.STOP_ANSWER, plan[path])
+                not_answered = [line for line in plan[path].splitlines()
+                                if "Not answered" in line]
+                self.assertEqual([line for line in not_answered if "stop" in line], [])
+
+    def test_an_unanswered_usage_threshold_is_still_reported(self):
+        """Intent: the usage stop ticket's edge case. The exception is for usage.stop only.
+        This passes before the change: it guards that no other question is excepted."""
+        answers = {k: v for k, v in self.USAGE_ANSWERS.items() if k != "usage.threshold"}
+        plan = self.usage_plan({"usage.read": {"skill": "example-asker"}}, answers)
+        self.assertIn("usage.threshold", plan.unanswered)
+
     def test_usage_read_bound_to_a_skill_no_seed_provides_refuses(self):
         """Intent: the ticket's malformed-input edge case. A usage.read bound to a skill
         no seed provides refuses at render, as every capability binding does."""
@@ -6196,6 +6234,42 @@ class LayerSkills(unittest.TestCase):
         self.assertNotEqual(burn, -1, "no usage.read requires block in the procedure")
         self.assertLess(report, burn)
         self.assertLess(burn, rotation)
+
+
+class StructureRule(unittest.TestCase):
+    """The structure rule is an on-demand core rule, `rules/spec-structure.md`, id
+    `structure`. A core rule renders to `.github/rules/<id>.md` only for a profile that lists
+    its id under `defaults`."""
+
+    PATH = f"{sync.ON_DEMAND_DIR}/structure.md"
+
+    def plan_with(self, defaults: dict) -> sync.Plan:
+        """The first live target's plan, built from the given defaults. A refusal to build
+        is a failed assertion about the rule, not an error in the test."""
+        name, cfg = next(iter(live_targets().items()))
+        try:
+            return build_plan(name, cfg, defaults, SHA, MANIFEST)
+        except sync.SyncError as exc:
+            self.fail(f"the plan could not be built with these defaults: {exc}")
+
+    def test_the_structure_rule_renders_and_the_routing_table_names_it(self):
+        """Intent: the structure ticket's Done when - a profile that lists `structure`
+        under its defaults (added here only if the example profile does not already list
+        it) gets `.github/rules/structure.md`, and the plan's AGENTS.md names
+        it in its routing table."""
+        tier2 = list(DEFAULTS.get("tier2", []))
+        if "structure" not in tier2:
+            tier2.append("structure")
+        defaults = {**DEFAULTS, "tier2": tier2}
+        plan = self.plan_with(defaults)
+        self.assertIn(self.PATH, plan)
+        self.assertIn(f"`{self.PATH}`", plan["AGENTS.md"])
+
+    def test_the_example_profile_lists_the_structure_rule(self):
+        """Intent: the structure ticket's Touches - the example profile's own defaults list
+        `structure`, so a render from it holds `.github/rules/structure.md`. Without the
+        line the example profile renders nothing for the rule."""
+        self.assertIn(self.PATH, self.plan_with(DEFAULTS))
 
 
 if __name__ == "__main__":

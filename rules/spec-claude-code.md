@@ -70,6 +70,7 @@ If a UI is not mirrored in the remote session, do not use it.
 - The main session designs, decides, drafts for review and verifies.
 - Subagents execute settled plans. Each brief carries the files, the commands and the done-checks.
 - A worker never pushes and never opens a pull request, and it leaves no background process running.
+- A session started at the highest effort, or with a setting that fans its work out to sub-agents, is given a usage stop in its brief: the used share of the period at which it stops and hands back. The number is the profile's, from its usage conventions. With no number to give, the session is not started at that effort.
 
 ## Commits
 
