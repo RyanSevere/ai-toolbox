@@ -6216,9 +6216,13 @@ class StructureRule(unittest.TestCase):
 
     def test_the_structure_rule_renders_and_the_routing_table_names_it(self):
         """Intent: the structure ticket's Done when - a profile that lists `structure`
-        under its defaults gets `.github/rules/structure.md`, and the plan's AGENTS.md names
+        under its defaults (added here only if the example profile does not already list
+        it) gets `.github/rules/structure.md`, and the plan's AGENTS.md names
         it in its routing table."""
-        defaults = {**DEFAULTS, "tier2": [*DEFAULTS.get("tier2", []), "structure"]}
+        tier2 = list(DEFAULTS.get("tier2", []))
+        if "structure" not in tier2:
+            tier2.append("structure")
+        defaults = {**DEFAULTS, "tier2": tier2}
         plan = self.plan_with(defaults)
         self.assertIn(self.PATH, plan)
         self.assertIn(f"`{self.PATH}`", plan["AGENTS.md"])
