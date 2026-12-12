@@ -42,8 +42,9 @@ reused, and pass the path. It carries:
    no background process left running; the profile's commit rules (trailers,
    identity); in a public repository, no profile names anywhere, and synthetic
    fixtures only.
-4. **Build steps**, in order, with the decisions already made. Anything left open is
-   a stop condition, not a choice for the worker.
+4. **Build steps**, in order, with the decisions already made, and the component files
+   the spec's `## Structure` gives. Anything left open is a stop condition, not a
+   choice for the worker.
 5. **Tests:** one failing-then-passing test per behaviour. **Paste the failing run;
    a report without it is incomplete.** Name the suite command, minus anything that
    cannot run locally, and name CI as the run of record for that part. Run locally

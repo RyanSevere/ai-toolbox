@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_spec_gate.py
 # Created by: Ryan Severe
 # Created: 2026-11-06
-# Last Updated: 2026-12-02
+# Last Updated: 2026-12-12
 # Description: The spec gate skill's checker. A spec - a ticket body or a factory
 #              SPEC.md - passes only in the spec format, every broken rule is
 #              named, and a spec that could not be read is never reported as a pass.
@@ -549,6 +549,112 @@ class TouchesFormat(unittest.TestCase):
                                   capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 1)
         self.assertIn("refused: touches-format: ", done.stdout)
+
+
+class StructureSection(unittest.TestCase):
+    """Intent: the structure ticket's Decided paragraph on the gate - when a `## Structure`
+    section is present it holds a `Lands in:` line and a `Moves:` line, each with text after
+    its colon, and a `Moves:` line that reads `N/A` gives a reason. A spec with no such
+    section passes as today. The rule ids `structure-line` and `structure-no-reason` are the
+    test brief's choice; the details are only asserted to contain the line's name."""
+
+    LANDS = "Lands in: `report.py`, the count component"
+    MOVES = "Moves: `report.py`: `parse_rows` moves to its own module"
+    MODES = (("spec", SPEC), ("ticket", TICKET))
+
+    def with_structure(self, base: str, *bodies: str) -> str:
+        """The spec or ticket with one `## Structure` section per given body, inserted
+        before `## Done when`."""
+        self.assertIn("## Done when\n", base)
+        sections = "".join(f"## Structure\n\n{body}\n\n" for body in bodies)
+        return base.replace("## Done when\n", sections + "## Done when\n", 1)
+
+    def test_a_spec_with_no_structure_section_passes_as_today(self):
+        """Intent: the structure ticket's Done when - no `## Structure` section, no new
+        refusal. Passes before the check exists; it guards the boundary so the new rule
+        stays optional."""
+        for mode, base in self.MODES:
+            with self.subTest(mode=mode):
+                self.assertEqual(refusals(base, mode), [])
+
+    def test_both_lines_with_text_pass(self):
+        """Intent: the structure ticket's Edge cases - a section with exactly the two lines
+        passes. Passes before the check exists; it guards the boundary so the new rule
+        refuses nothing it should accept."""
+        for mode, base in self.MODES:
+            with self.subTest(mode=mode):
+                text = self.with_structure(base, f"{self.LANDS}\n{self.MOVES}")
+                self.assertEqual(refusals(text, mode), [])
+
+    def test_the_two_lines_may_come_in_either_order(self):
+        """Intent: the structure ticket's Edge cases - ordering. Passes before the check
+        exists; it guards the boundary."""
+        for mode, base in self.MODES:
+            with self.subTest(mode=mode):
+                text = self.with_structure(base, f"{self.MOVES}\n{self.LANDS}")
+                self.assertEqual(refusals(text, mode), [])
+
+    def test_moves_na_with_a_reason_passes(self):
+        """Intent: the structure ticket's Edge cases - `Moves: N/A: nothing moves, the fix
+        renames two variables` passes. Passes before the check exists; it guards the
+        boundary."""
+        moves = "Moves: N/A: nothing moves, the fix renames two variables"
+        for mode, base in self.MODES:
+            with self.subTest(mode=mode):
+                text = self.with_structure(base, f"{self.LANDS}\n{moves}")
+                self.assertEqual(refusals(text, mode), [])
+
+    def test_a_missing_line_is_refused_naming_it(self):
+        """Intent: the structure ticket's Edge cases - a section missing either line is
+        refused, naming the line."""
+        cases = (("Lands in", self.MOVES), ("Moves", self.LANDS))
+        for mode, base in self.MODES:
+            for name, only in cases:
+                with self.subTest(mode=mode, missing=name):
+                    found = [d for r, d in refusals(self.with_structure(base, only), mode)
+                             if r == "structure-line"]
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn(name, found[0])
+
+    def test_a_line_with_nothing_after_its_colon_is_refused_naming_it(self):
+        """Intent: the structure ticket's Decided - each line has text after its colon, so
+        an empty one is refused, naming the line."""
+        cases = (("Lands in", f"Lands in:\n{self.MOVES}"),
+                 ("Moves", f"{self.LANDS}\nMoves:"),
+                 ("Moves", f"{self.LANDS}\nMoves:   "))
+        for mode, base in self.MODES:
+            for name, body in cases:
+                with self.subTest(mode=mode, line=name, body=body):
+                    found = [d for r, d in refusals(self.with_structure(base, body), mode)
+                             if r == "structure-line"]
+                    self.assertTrue(found, "no structure-line refusal")
+                    self.assertTrue(any(name in d for d in found), found)
+
+    def test_moves_na_with_no_reason_is_refused(self):
+        """Intent: the structure ticket's Edge cases - `Moves: N/A` with no reason is
+        refused, as an edge case with no reason is."""
+        for mode, base in self.MODES:
+            for bare in ("N/A", "N/A:", "N/A: "):
+                with self.subTest(mode=mode, bare=bare):
+                    text = self.with_structure(base, f"{self.LANDS}\nMoves: {bare}")
+                    self.assertIn("structure-no-reason", rules(text, mode))
+
+    def test_a_structure_section_with_no_text_is_refused_as_empty(self):
+        """Intent: the structure ticket's Edge cases - a `## Structure` section with no text
+        is refused as empty."""
+        for mode, base in self.MODES:
+            with self.subTest(mode=mode):
+                text = self.with_structure(base, "")
+                self.assertIn(("empty-section", "Structure"), refusals(text, mode))
+
+    def test_a_structure_section_given_twice_is_refused(self):
+        """Intent: the structure ticket's Edge cases - two `## Structure` sections are
+        refused as a duplicate."""
+        both = f"{self.LANDS}\n{self.MOVES}"
+        for mode, base in self.MODES:
+            with self.subTest(mode=mode):
+                text = self.with_structure(base, both, both)
+                self.assertIn(("duplicate-section", "Structure"), refusals(text, mode))
 
 
 class PlantedVagueSpec(unittest.TestCase):

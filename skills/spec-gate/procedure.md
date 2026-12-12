@@ -43,6 +43,13 @@ Required sections, as `##` headings, each once:
 | `## Open questions` | Exactly `None.` |
 | **Found** | Tickets only. A date and where. The note leads with the date - `**Found:** 2026-11-08, ...` or `**Found** 2026-11-08, ...` - and closes the body; a line that only starts with the word "Found" is section content and is checked |
 
+One section is checked only when it is present, and a missing one is never refused:
+`## Structure`, once. It holds a `Lands in:` line naming the component the new behaviour
+belongs to and a `Moves:` line naming the existing code that moves, each with text after
+its colon, in either order. A `Moves:` line that reads `N/A` gives a reason: `Moves: N/A:
+nothing moves, the fix renames two variables`. An empty section is refused as empty and a
+second one as a duplicate. It becomes required in a later release.
+
 Other sections, such as `## Design`, are allowed and not checked. In spec mode `## Steps`
 is one of them.
 
@@ -81,7 +88,9 @@ The rules: `missing-section`, `duplicate-section`, `empty-section`, `placeholder
 (`TBD`, `TODO`, a bare `?` or `...`, outside backticks), `problem-pointer`,
 `touches-format` (a top-level `## Touches` bullet that does not start with exactly one
 backticked path, or a section with no top-level bullet at all), `done-when-unchecked`, `edge-case-missing`, `edge-case-no-reason`,
-`verification-class`, `open-questions`, and in ticket mode `severity`, `found` and
+`verification-class`, `open-questions`, `structure-line` (a `## Structure` section with no
+`Lands in:` or no `Moves:` line, or one with nothing after its colon), `structure-no-reason`
+(a `Moves:` line that reads `N/A` with no reason), and in ticket mode `severity`, `found` and
 `steps-checklist` (a `## Steps` section with no `- [ ]` item). In ticket mode `## Steps` is
 also a required section, so the first three rules apply to it.
 
