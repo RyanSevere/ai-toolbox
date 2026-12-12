@@ -3743,6 +3743,218 @@ class TestsAddedClassNotice(GateCase):
         self.assertIn("declared test command(s) passed", result.stdout)
 
 
+class TestsRunWhen(GateCase):
+    """#252: 'run when <pattern> [<pattern> ...]: <command>' names what a line exercises, and a
+    push that changed none of it skips the line. Every case commits a base and a head and hands
+    the gate head and base, so the range is the one between them."""
+
+    gate = "tests"
+    config_dir = ".github"
+
+    def setUp(self):
+        super().setUp()
+        self.gate_config(config_dir=".github", deploy_branch="main")
+        self.ran = new_marker(self, "ran.out")
+        self.plain = new_marker(self, "plain.out")
+        self.write("docs/a.md")
+        self.write("docs/a/b.md")
+        self.write("src/x.txt")
+        self.write("other/y.txt")
+
+    def when_line(self, patterns: str = "docs/*") -> str:
+        return f'run when {patterns}: echo x > "{self.ran.as_posix()}"'
+
+    def declare(self, *lines: str) -> str:
+        self.write(".github/test-roots", "".join(f"{line}\n" for line in lines))
+        return self.commit("base")
+
+    def change(self, rel: str) -> str:
+        self.write(rel, "changed\n")
+        return self.commit("head")
+
+    def go(self, *args: str, ref: str | None = None, path_prefix: str = ""):
+        """The gate with no lane and, unless a ref is given, no pushed ref."""
+        env = {k: v for k, v in os.environ.items() if k not in ("TESTS_LANE", "PUSH_REMOTE_REF")}
+        if ref is not None:
+            env["PUSH_REMOTE_REF"] = ref
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            return self.run_gate(*args, path_prefix=path_prefix)
+
+    def skipped_control(self) -> tuple[str, str]:
+        """Declares the when line, changes a file outside its pattern, and checks the line is
+        skipped for that range. Returns base and head. Without this, a gate that ran every
+        line would pass the cases that expect every line to run."""
+        base = self.declare(self.when_line())
+        head = self.change("src/x.txt")
+        result = self.go(head, base)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(self.ran.exists(), "the control range ran the line: " + result.stdout)
+        return base, head
+
+    def explained(self, result, declaration: str, *words: str) -> None:
+        """The refusal says why, in lines of its own: the gate echoing the declaration it
+        refused is not an explanation, so those lines are left out."""
+        text = "\n".join(ln for ln in result.stdout.splitlines() if declaration not in ln).lower()
+        for word in words:
+            self.assertIn(word, text, result.stdout)
+
+    def test_a_line_is_skipped_when_the_push_changed_nothing_it_names(self):
+        """Intent: #252 Done when 1. A push that changed nothing the patterns match skips the line."""
+        base = self.declare(self.when_line())
+        head = self.change("src/x.txt")
+        result = self.go(head, base)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(self.ran.exists(), "a skipped line ran: " + result.stdout)
+        self.assertIn("skipped", result.stdout)
+
+    def test_a_line_runs_when_the_push_changed_a_file_the_second_pattern_matches(self):
+        """Intent: #252 Done when 1 and Decided. Patterns are separated by spaces and the line
+        runs when any changed path matches any of them; here only the second pattern matches."""
+        base = self.declare(self.when_line("docs/* src/*"))
+        head = self.change("src/x.txt")
+        result = self.go(head, base)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.ran.exists(), "the line did not run: " + result.stdout)
+
+    def test_a_star_crosses_a_slash(self):
+        """Intent: #252 Done when 2 and Decided (fnmatchcase). 'docs/*' matches docs/a/b.md,
+        and the same line is skipped for a change outside docs."""
+        base = self.declare(self.when_line("docs/*"))
+        head = self.change("docs/a/b.md")
+        result = self.go(head, base)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.ran.exists(), "'*' did not cross '/': " + result.stdout)
+
+    def test_the_output_names_each_skipped_line_with_its_reason(self):
+        """Intent: #252 Done when 3. The gate names every line it skipped and says why: the
+        line's patterns matched nothing the push changed. A line that ran is not named as skipped."""
+        base = self.declare('run when docs/*: echo skip-me-docs',
+                            'run when other/*: echo skip-me-other',
+                            'run when src/*: echo ran-src')
+        head = self.change("src/x.txt")
+        result = self.go(head, base)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        skipped = [ln for ln in result.stdout.splitlines() if "skipped" in ln]
+        for command, pattern in (("skip-me-docs", "docs/*"), ("skip-me-other", "other/*")):
+            named = [ln for ln in skipped if command in ln]
+            self.assertEqual(len(named), 1, result.stdout)
+            self.assertIn(pattern, named[0])
+            self.assertNotIn(f"run: echo {command}", result.stdout)
+        self.assertFalse([ln for ln in skipped if "ran-src" in ln], result.stdout)
+        self.assertIn("run: echo ran-src", result.stdout)
+
+    def test_an_unknown_range_runs_every_line(self):
+        """Intent: #252 Done when 4 and Decided. With no remote sha the range is unknown, and
+        an unknown is never a narrower selection."""
+        _, head = self.skipped_control()
+        result = self.go(head)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.ran.exists(), "an unknown range skipped the line: " + result.stdout)
+
+    def test_a_push_to_the_deploy_branch_runs_every_line(self):
+        """Intent: #252 Done when 4 and Decided. The deploy branch runs every test."""
+        base, head = self.skipped_control()
+        result = self.go(head, base, ref="refs/heads/main")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.ran.exists(), "the deploy branch skipped the line: " + result.stdout)
+
+    def test_a_change_to_the_declaring_file_runs_every_line(self):
+        """Intent: #252 Done when 4 and Decided. A push that changes the file holding the
+        declaration runs every line, whatever its patterns say."""
+        _, head = self.skipped_control()
+        self.write(".github/test-roots", (self.repo / ".github/test-roots").read_text(encoding="utf-8")
+                   + "# edited\n")
+        edited = self.commit("edits the declaration")
+        result = self.go(edited, head)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.ran.exists(), "an edit of the declaration skipped the line: " + result.stdout)
+
+    def test_a_failed_listing_of_changed_files_runs_every_line(self):
+        """Intent: #252 Done when 4 and Edge cases. If the changed files cannot be listed,
+        every line runs: a failed lookup never reads as nothing changed. A git shim ahead of
+        the real one fails every diff."""
+        base, head = self.skipped_control()
+        shim = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, shim, ignore_errors=True)
+        real = Path(shutil.which("git")).as_posix()
+        (shim / "git").write_text(
+            '#!/bin/sh\ncase " $* " in *" diff "*|*" diff-tree "*) exit 128 ;; esac\n'
+            f'exec "{real}" "$@"\n', encoding="utf-8", newline="\n")
+        # Without the execute bit a POSIX PATH lookup skips the shim and finds the real git.
+        (shim / "git").chmod(0o755)
+        result = self.go(head, base, path_prefix=str(shim))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.ran.exists(), "a failed listing skipped the line: " + result.stdout)
+
+    def refused(self, declaration: str, *words: str) -> None:
+        """The declaration beside a plain line, in a push the line would otherwise be judged on.
+        Nothing runs, and the refusal explains itself beyond echoing the line."""
+        base = self.declare(declaration, f'run: echo x > "{self.plain.as_posix()}"')
+        head = self.change("src/x.txt")
+        result = self.go(head, base)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("REFUSED", result.stdout)
+        self.assertFalse(self.plain.exists(), "a command started before the refusal: " + result.stdout)
+        self.assertFalse(self.ran.exists(), "a command started before the refusal: " + result.stdout)
+        self.explained(result, declaration, *words)
+
+    def test_a_pattern_matching_no_tracked_file_is_refused_before_anything_runs(self):
+        """Intent: #252 Done when 5 and Decided. A pattern that matches no file the pushed
+        commit tracks is refused, as the orphan gate refuses a declaration that covers nothing."""
+        self.refused(self.when_line("nothing/*"), "match")
+
+    def test_a_when_line_with_no_pattern_is_refused_before_anything_runs(self):
+        """Intent: #252 Done when 5 and Edge cases. 'run when: <command>' names nothing."""
+        self.refused(f'run when: echo x > "{self.ran.as_posix()}"', "pattern")
+
+    def test_a_line_with_both_pre_merge_and_when_is_refused_before_anything_runs(self):
+        """Intent: #252 Done when 5 and Decided. A line carrying both marks is refused, and
+        the refusal names both, so it is not the generic unknown-word refusal."""
+        self.refused(f'run pre-merge when docs/*: echo x > "{self.ran.as_posix()}"',
+                     "pre-merge", "when")
+
+
+class LaneRunWhen(PrePushCase):
+    """#252: the pre-merge lane, end to end, beside a declaration that holds a when line."""
+
+    EXERCISES = Lane.EXERCISES
+    lane = Lane.lane
+    said = Lane.said
+
+    def test_the_lane_runs_its_own_lines_and_no_when_line(self):
+        """Intent: #252 Done when 7. The lane runs 'run pre-merge:' lines and nothing else:
+        not a plain line, and not a 'run when' line, though its pattern matches a tracked file."""
+        self.gate_config(config_dir=".github", deploy_branch="main")
+        lane_marker = new_marker(self, "lane.out")
+        when_marker = new_marker(self, "when.out")
+        plain_marker = new_marker(self, "plain.out")
+        self.write("docs/a.md")
+        self.write(".github/test-roots",
+                   f'run: echo plain > "{plain_marker.as_posix()}"\n'
+                   f'run when docs/*: echo when > "{when_marker.as_posix()}"\n'
+                   f'run pre-merge: echo lane > "{lane_marker.as_posix()}"\n')
+        self.commit()
+        result = self.lane("pre-merge")
+        self.assertEqual(result.returncode, 0, self.said(result))
+        self.assertTrue(lane_marker.exists(), "the lane line did not run: " + self.said(result))
+        self.assertFalse(when_marker.exists(), "a when line ran in the lane")
+        self.assertFalse(plain_marker.exists(), "a plain line ran in the lane")
+
+
+class TestOrphansRunWhen(GateCase):
+    gate = "test-orphans"
+    config_dir = ".github"
+
+    def test_a_run_when_line_is_not_read_as_a_root(self):
+        """Intent: #252 Done when 8. A 'run when' line holds patterns and a command. Read as
+        a root it is stale, and a push adding it is refused."""
+        self.write("tests/test_thing.py")
+        self.write(".github/test-roots", "tests\nrun when docs/* src/*: python -m unittest\n")
+        self.commit()
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+
 # The base classes hold no test of their own and must not run as cases.
 del GateCase, PrePushCase
 
