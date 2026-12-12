@@ -41,7 +41,8 @@ reused, and pass the path. It carries:
    with edit tools only - no heredocs, no `python -c` writes; one command per call;
    no background process left running; the profile's commit rules (trailers,
    identity); in a public repository, no profile names anywhere, and synthetic
-   fixtures only.
+   fixtures only; for a session at the highest effort, or with fan-out on: the usage
+   stop from the profile's usage conventions, and how the session reads its usage.
 4. **Build steps**, in order, with the decisions already made, and the component files
    the spec's `## Structure` gives. Anything left open is a stop condition, not a
    choice for the worker.

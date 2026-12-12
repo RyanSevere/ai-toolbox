@@ -6146,6 +6146,44 @@ class LayerSkills(unittest.TestCase):
         bound = self.usage_plan({"usage.read": {"skill": "example-asker"}}, self.USAGE_ANSWERS)
         self.assertEqual(bound.unbuilt, [])
 
+    STOP_ANSWER = "Eighty percent used, set each morning and sent to each session."
+
+    def test_a_usage_stop_answer_renders_into_the_usage_conventions_rule(self):
+        """Intent: the usage stop ticket's Done when. A profile's answer to usage.stop
+        renders into its usage conventions, in the on-demand path and the Cursor path."""
+        try:
+            plan = self.usage_plan({"usage.read": {"skill": "example-asker"}},
+                                   {**self.USAGE_ANSWERS, "usage.stop": self.STOP_ANSWER})
+        except sync.SyncError as error:
+            self.fail(f"a usage.stop answer was refused: {error}")
+        for path in (self.USAGE_RULE, ".cursor/rules/usage-conventions.mdc"):
+            with self.subTest(path=path):
+                self.assertIn(path, plan)
+                self.assertIn(self.STOP_ANSWER, plan[path])
+
+    def test_an_unanswered_usage_stop_adds_no_section_and_no_report(self):
+        """Intent: the usage stop ticket's Done when and its 2026-12-12 ruling. With
+        usage.read bound and no usage.stop answer, the rule holds no stop text and no
+        Not answered line for it, and render does not report it. This passes before the
+        change: it guards that the exception, once made, leaves no trace for stop."""
+        plan = self.usage_plan({"usage.read": {"skill": "example-asker"}}, self.USAGE_ANSWERS)
+        self.assertNotIn("usage.stop", plan.unanswered)
+        for path in (self.USAGE_RULE, ".cursor/rules/usage-conventions.mdc"):
+            with self.subTest(path=path):
+                self.assertIn(path, plan)
+                self.assertNotIn("usage.stop", plan[path])
+                self.assertNotIn(self.STOP_ANSWER, plan[path])
+                not_answered = [line for line in plan[path].splitlines()
+                                if "Not answered" in line]
+                self.assertEqual([line for line in not_answered if "stop" in line], [])
+
+    def test_an_unanswered_usage_threshold_is_still_reported(self):
+        """Intent: the usage stop ticket's edge case. The exception is for usage.stop only.
+        This passes before the change: it guards that no other question is excepted."""
+        answers = {k: v for k, v in self.USAGE_ANSWERS.items() if k != "usage.threshold"}
+        plan = self.usage_plan({"usage.read": {"skill": "example-asker"}}, answers)
+        self.assertIn("usage.threshold", plan.unanswered)
+
     def test_usage_read_bound_to_a_skill_no_seed_provides_refuses(self):
         """Intent: the ticket's malformed-input edge case. A usage.read bound to a skill
         no seed provides refuses at render, as every capability binding does."""
