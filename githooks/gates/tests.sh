@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/tests.sh
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-12-07
+# Last Updated: 2026-12-12
 # Description: Runs each test command a repository declares with a 'run:' line
 #              in test-roots, in its gate-config config-dir, and refuses the
 #              push if any fails. Given a pushed commit, the commands run in a
@@ -24,6 +24,8 @@
 #              suites see the push's own range only when the newest local report
 #              for the remote tip shows the tests gate passed; otherwise the range
 #              widens to the merge-base with the deploy branch.
+#              A suite's 'timing:', 'selected:' and 'new-classes:' lines are
+#              carried into the gate report; the last is report-only.
 ################################################################################
 # ===========================================================================
 #
@@ -453,10 +455,10 @@ report() {
     echo "  FAILED (exit $rc, $secs s). Last $tail_lines lines:"
     # The suite's timing and selection lines are reported below; left out here
     # so they cannot push the failure out of the tail. A no-match grep is fine.
-    { grep -Ev '^(timing|selected):' "$logs/$1.log" || true; } | tail -n "$tail_lines" | sed 's/^/    /'
+    { grep -Ev '^(timing|selected|new-classes):' "$logs/$1.log" || true; } | tail -n "$tail_lines" | sed 's/^/    /'
   fi
-  # A suite's own 'timing:' and 'selected:' lines go into the gate report.
-  grep -E '^(timing|selected):' "$logs/$1.log" 2>/dev/null | sed 's/^/  /' || true
+  # A suite's own 'timing:', 'selected:' and 'new-classes:' lines go into the gate report.
+  grep -E '^(timing|selected|new-classes):' "$logs/$1.log" 2>/dev/null | sed 's/^/  /' || true
 }
 
 # Output goes to a file, never through a pipe: in sh a pipeline's status is its
