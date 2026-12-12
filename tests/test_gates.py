@@ -1048,7 +1048,7 @@ class Tests(GateCase):
         return str(folder), log
 
     def test_the_command_with_the_longest_earlier_time_starts_first(self):
-        """Intent: tbx-282. A slow suite declared last must not wait for a slot."""
+        """Intent: #282. A slow suite declared last must not wait for a slot."""
         commands = self.start_order_suite()
         self.local_report(dict(zip(commands, (1, 2, 3))))
         result = self.run_gate()
@@ -1057,7 +1057,7 @@ class Tests(GateCase):
         self.assertNotIn(self.NO_TIMES, result.stdout)
 
     def test_the_report_section_lists_commands_in_declared_order_whatever_the_start_order(self):
-        """Intent: tbx-282. Only the start order changes."""
+        """Intent: #282. Only the start order changes."""
         commands = self.start_order_suite()
         self.local_report(dict(zip(commands, (1, 2, 3))))
         result = self.run_gate()
@@ -1067,7 +1067,7 @@ class Tests(GateCase):
         self.assertIn("ran 3 command(s), at most 2 at once", result.stdout)
 
     def test_a_lane_report_does_not_set_the_order(self):
-        """Intent: tbx-282. A lane report is not a push report."""
+        """Intent: #282. A lane report is not a push report."""
         commands = self.start_order_suite()
         self.local_report(dict(zip(commands, (3, 2, 1))))
         self.local_report(dict(zip(commands, (1, 2, 3))), name="gate-report/20261205-100000/"
@@ -1076,7 +1076,7 @@ class Tests(GateCase):
         self.assertEqual(self.started()[-1], "C", result.stdout)
 
     def test_no_report_tag_keeps_declared_order_and_says_so(self):
-        """Intent: tbx-282. With C started last it records last."""
+        """Intent: #282. With C started last it records last."""
         self.start_order_suite()
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -1084,7 +1084,7 @@ class Tests(GateCase):
         self.assertIn(self.NO_TIMES, result.stdout)
 
     def test_an_unreadable_report_keeps_declared_order_and_says_so(self):
-        """Intent: tbx-282."""
+        """Intent: #282."""
         self.start_order_suite()
         self.local_report({}, text='{"gates": {')
         result = self.run_gate()
@@ -1093,7 +1093,7 @@ class Tests(GateCase):
         self.assertIn(self.NO_TIMES, result.stdout)
 
     def test_no_usable_python_keeps_declared_order_and_says_so(self):
-        """Intent: tbx-282. The helper is an aid; the gate's verdict never depends on it."""
+        """Intent: #282. The helper is an aid; the gate's verdict never depends on it."""
         commands = self.start_order_suite()
         self.local_report(dict(zip(commands, (1, 2, 3))))
         spy, log = self.helper_spy()
@@ -1104,7 +1104,7 @@ class Tests(GateCase):
         self.assertTrue(log.exists(), "the helper was looked for")
 
     def test_serial_runs_never_call_the_helper(self):
-        """Intent: tbx-282. 'parallel: no', a cap of 1 and no parallel line read no times."""
+        """Intent: #282. 'parallel: no', a cap of 1 and no parallel line read no times."""
         for line in ("parallel: no", "parallel: 1", ""):
             with self.subTest(line=line):
                 (self.repo / "order.txt").unlink(missing_ok=True)
@@ -1118,7 +1118,7 @@ class Tests(GateCase):
                 self.assertEqual(self.started(), ["A", "B", "C"])
 
     def test_a_lane_run_never_calls_the_helper(self):
-        """Intent: tbx-282. Ordering inside a lane run is out of scope."""
+        """Intent: #282. Ordering inside a lane run is out of scope."""
         commands = ["echo A >> order.txt", "echo B >> order.txt"]
         self.write(".github/test-roots", "parallel: 2\n" + "".join(
             f"run pre-merge: {c}\n" for c in commands))
