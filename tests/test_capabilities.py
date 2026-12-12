@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_capabilities.py
 # Created by: Ryan Severe
 # Created: 2026-10-13
-# Last Updated: 2026-11-26
+# Last Updated: 2026-12-12
 # Description: Tests for capabilities/tracker.yaml, the core's wireframe of ticket
 #              management, and capabilities/asks.yaml, its wireframe of asking the
 #              operator away from the session, and capabilities/sessions.yaml, its
@@ -405,9 +405,9 @@ class SessionsWireframe(unittest.TestCase):
 
 
 USAGE_FILE = ROOT / "capabilities" / "usage.yaml"
-USAGE_CONCEPTS = ("period", "reset", "unused-share", "burn-list")
+USAGE_CONCEPTS = ("period", "reset", "unused-share", "burn-list", "stop")
 USAGE_GUARANTEES = ("unknown-not-empty", "read-back")
-USAGE_QUESTIONS = ("source", "reset", "threshold", "operations")
+USAGE_QUESTIONS = ("source", "reset", "threshold", "stop", "operations")
 
 
 def load_usage() -> dict:
@@ -474,6 +474,13 @@ class UsageWireframe(unittest.TestCase):
                 with self.subTest(question=question.get("id"), key=key):
                     self.assertTrue(question.get(key), f"{key!r} missing or empty")
 
+    def test_stop_comes_after_threshold_and_before_operations(self):
+        """Intent: the usage stop ticket's edge case on ordering. The stop question follows
+        threshold and precedes operations in the file's order."""
+        order = [q["id"] for q in load_usage()["setup"]]
+        self.assertIn("stop", order)
+        self.assertEqual(order, ["source", "reset", "threshold", "stop", "operations"])
+
     def test_every_question_feeds_a_concept_or_an_operation(self):
         """Intent: the ticket's Done when, each setup answer feeds something the wireframe
         defines."""
@@ -486,12 +493,12 @@ class UsageWireframe(unittest.TestCase):
                     self.assertIn(target, known)
 
     def test_source_declares_and_reset_and_threshold_render(self):
-        """Intent: the ticket's Decided. source declares, reset and threshold render as
+        """Intent: the ticket's Decided. source declares, reset, threshold and stop render as
         conventions, and operations does neither."""
         setup = {q["id"]: q for q in load_usage()["setup"]}
         self.assertEqual([i for i, q in setup.items() if q.get("declares")], ["source"])
         self.assertEqual(sorted(i for i, q in setup.items() if q.get("renders")),
-                         ["reset", "threshold"])
+                         ["reset", "stop", "threshold"])
         self.assertTrue(setup["source"]["declares"] is True)
         self.assertTrue(setup["reset"]["renders"] is True)
         self.assertTrue(setup["threshold"]["renders"] is True)
@@ -514,7 +521,7 @@ class UsageWireframe(unittest.TestCase):
         self.assertIn("usage.read", sync.known_capabilities())
         questions = sync.setup_questions()["usage"]
         self.assertEqual(questions.declares, "source")
-        self.assertEqual(questions.renders, ("reset", "threshold"))
+        self.assertEqual(questions.renders, ("reset", "threshold", "stop"))
 
 
 if __name__ == "__main__":
