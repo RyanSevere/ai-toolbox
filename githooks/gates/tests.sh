@@ -24,6 +24,9 @@
 #              suites see the push's own range only when the newest local report
 #              for the remote tip shows the tests gate passed; otherwise the range
 #              widens to the merge-base with the deploy branch.
+#              Run in parallel, the commands start slowest first by the times in
+#              the newest local push report (lib/command_times.py), declared
+#              order where there is none.
 #              A suite's 'timing:', 'selected:' and 'new-classes:' lines are
 #              carried into the gate report; the last is report-only.
 ################################################################################
@@ -483,15 +486,50 @@ finished_count() {
 # cannot hold the other slots idle. A finished command is one with an .rc file. The
 # loop polls once a second because 'wait -n' is bash-only and this runs under sh.
 if [ "$cap" -gt 1 ]; then
+  # The slowest commands start first, by the times in the newest local push report. Only
+  # the start order changes: each command keeps its declared index, so the report below
+  # still lists them as declared. Unknown is never a time: with no usable order, declared
+  # order. A lane run, and a single command, read no times.
+  n_commands="$(printf '%s\n' "$commands" | grep -c .)"
+  start_order=""
+  if [ -z "$tests_lane" ] && [ "$n_commands" -gt 1 ]; then
+    for times_py in python python3; do
+      command -v "$times_py" >/dev/null 2>&1 && "$times_py" -c "import sys" >/dev/null 2>&1 || continue
+      if times_raw="$(printf '%s\n' "$commands" | "$times_py" "$(dirname "$0")/../lib/command_times.py" 2>/dev/null)"; then
+        start_order="$(printf '%s\n' "$times_raw" | tr -d '\r' | grep .)" || start_order=""
+      fi
+      break
+    done
+    # A permutation of 1..n and nothing else; anything else is no order at all.
+    if [ -n "$start_order" ]; then
+      if printf '%s\n' "$start_order" | grep -qv '^[0-9][0-9]*$' \
+          || [ "$(printf '%s\n' "$start_order" | sort -u | grep -c .)" -ne "$n_commands" ] \
+          || [ "$(printf '%s\n' "$start_order" | sort -n | head -n 1)" -lt 1 ] \
+          || [ "$(printf '%s\n' "$start_order" | sort -n | tail -n 1)" -ne "$n_commands" ]; then
+        start_order=""
+      fi
+    fi
+    [ -n "$start_order" ] || echo "tests: no earlier times, declared order"
+  fi
+  if [ -z "$start_order" ]; then
+    k=0
+    while [ "$k" -lt "$n_commands" ]; do
+      k=$((k + 1))
+      start_order="$start_order$k
+"
+    done
+  fi
   i=0
-  while IFS= read -r cmd; do
+  while IFS= read -r idx; do
+    [ -n "$idx" ] || continue
     i=$((i + 1))
+    cmd="$(printf '%s\n' "$commands" | sed -n "${idx}p")"
     while [ $((i - 1 - $(finished_count))) -ge "$cap" ]; do
       sleep 1
     done
-    run_one "$i" "$cmd" &
+    run_one "$idx" "$cmd" &
   done <<EOF
-$commands
+$start_order
 EOF
   wait
   echo "ran $i command(s), at most $cap at once"

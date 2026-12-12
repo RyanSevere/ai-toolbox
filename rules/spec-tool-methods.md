@@ -93,7 +93,8 @@ not look for a way around them:
 
 - `git push` to `main`, `HEAD:main`, or with `--force`; any history rewrite -
   `reset --hard`, `rebase`, `--amend`, `filter-branch`
-- `sync.py --rollout --push` - it pushes every target's `main`
+- `sync.py --rollout --push` - it pushes every target's `main`; a profile that sets
+  `rollout.release_tag` uses it for an urgent release only
 - deletes outside `scratch/`
 - `cleanup.py --apply` - the one end-of-workstream delete
 - registering a scheduled task, killing a process by force

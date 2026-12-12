@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-12-07
+# Last Updated: 2026-12-12
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -998,6 +998,143 @@ class Tests(GateCase):
                       result.stdout)
         self.assertEqual(self.largest_count(), 1, result.stdout)
 
+    # --- the start order follows times from the newest local push report ---
+
+    NO_TIMES = "tests: no earlier times, declared order"
+
+    def start_order_suite(self, parallel: str = "parallel: 2") -> list[str]:
+        """Three commands that record when they start, A B C in declared order. A and B
+        wait half a second before recording and C does not, so with two slots C records
+        first only if it was started in the first wave, and last if it waited for a slot."""
+        commands = [
+            "sleep 0.5 ; echo A >> order.txt ; sleep 1",
+            "sleep 0.5 ; echo B >> order.txt ; sleep 1",
+            "echo C >> order.txt ; sleep 1",
+        ]
+        self.write(".github/test-roots", parallel + "\n" + "".join(f"run: {c}\n" for c in commands))
+        self.commit()
+        return commands
+
+    def local_report(self, times: dict[str, int], name: str = "gate-report/20261201-100000/" + "a" * 40,
+                     text: str | None = None) -> None:
+        """Stores a push report, as the hook does, giving each command its time in seconds."""
+        detail = " ".join(f"run: {cmd}   pass ({secs} s)" for cmd, secs in times.items())
+        (self.repo / "r.json").write_text(
+            text if text is not None else json.dumps({"gates": {"tests": {
+                "status": "pass", "seconds": 1, "detail": detail}}}),
+            encoding="utf-8", newline="\n")
+        blob = self.git("hash-object", "-w", "r.json")
+        # Bytes in: text mode would turn the newline mktree reads into CR LF.
+        tree = subprocess.run(["git", "mktree"], cwd=self.repo, capture_output=True,
+                              input=f"100644 blob {blob}\treport.json\n".encode("utf-8"),
+                              check=True).stdout.decode("utf-8").strip()
+        obj = self.git("commit-tree", tree, "-m", "report")
+        self.git("update-ref", f"refs/tags/{name}", obj)
+        (self.repo / "r.json").unlink()
+
+    def started(self) -> list[str]:
+        return (self.repo / "order.txt").read_text(encoding="utf-8").split()
+
+    def helper_spy(self) -> tuple[str, Path]:
+        """A PATH folder whose python and python3 log each call and then fail, and the log."""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        log = folder / "calls.log"
+        for name in ("python", "python3"):
+            path = folder / name
+            path.write_text(f'#!/bin/sh\necho called >> "{log.as_posix()}"\nexit 127\n',
+                            encoding="utf-8", newline="\n")
+            path.chmod(0o755)
+        return str(folder), log
+
+    def test_the_command_with_the_longest_earlier_time_starts_first(self):
+        """Intent: #282. A slow suite declared last must not wait for a slot."""
+        commands = self.start_order_suite()
+        self.local_report(dict(zip(commands, (1, 2, 3))))
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.started(), ["C", "B", "A"], result.stdout)
+        self.assertNotIn(self.NO_TIMES, result.stdout)
+
+    def test_the_report_section_lists_commands_in_declared_order_whatever_the_start_order(self):
+        """Intent: #282. Only the start order changes."""
+        commands = self.start_order_suite()
+        self.local_report(dict(zip(commands, (1, 2, 3))))
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        places = [result.stdout.index(f"run: {c}") for c in commands]
+        self.assertEqual(places, sorted(places), result.stdout)
+        self.assertIn("ran 3 command(s), at most 2 at once", result.stdout)
+
+    def test_a_lane_report_does_not_set_the_order(self):
+        """Intent: #282. A lane report is not a push report."""
+        commands = self.start_order_suite()
+        self.local_report(dict(zip(commands, (3, 2, 1))))
+        self.local_report(dict(zip(commands, (1, 2, 3))), name="gate-report/20261205-100000/"
+                          + "b" * 40 + "-pre-merge")
+        result = self.run_gate()
+        self.assertEqual(self.started()[-1], "C", result.stdout)
+
+    def test_no_report_tag_keeps_declared_order_and_says_so(self):
+        """Intent: #282. With C started last it records last."""
+        self.start_order_suite()
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.started()[-1], "C", result.stdout)
+        self.assertIn(self.NO_TIMES, result.stdout)
+
+    def test_an_unreadable_report_keeps_declared_order_and_says_so(self):
+        """Intent: #282."""
+        self.start_order_suite()
+        self.local_report({}, text='{"gates": {')
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.started()[-1], "C", result.stdout)
+        self.assertIn(self.NO_TIMES, result.stdout)
+
+    def test_no_usable_python_keeps_declared_order_and_says_so(self):
+        """Intent: #282. The helper is an aid; the gate's verdict never depends on it."""
+        commands = self.start_order_suite()
+        self.local_report(dict(zip(commands, (1, 2, 3))))
+        spy, log = self.helper_spy()
+        result = self.run_gate(path_prefix=spy)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.started()[-1], "C", result.stdout)
+        self.assertIn(self.NO_TIMES, result.stdout)
+        self.assertTrue(log.exists(), "the helper was looked for")
+
+    def test_serial_runs_never_call_the_helper(self):
+        """Intent: #282. 'parallel: no', a cap of 1 and no parallel line read no times."""
+        for line in ("parallel: no", "parallel: 1", ""):
+            with self.subTest(line=line):
+                (self.repo / "order.txt").unlink(missing_ok=True)
+                commands = self.start_order_suite(line)
+                self.local_report(dict(zip(commands, (1, 2, 3))))
+                spy, log = self.helper_spy()
+                result = self.run_gate(path_prefix=spy)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(log.exists(), "the helper was called")
+                self.assertNotIn(self.NO_TIMES, result.stdout)
+                self.assertEqual(self.started(), ["A", "B", "C"])
+
+    def test_a_lane_run_never_calls_the_helper(self):
+        """Intent: #282. Ordering inside a lane run is out of scope."""
+        commands = ["echo A >> order.txt", "echo B >> order.txt"]
+        self.write(".github/test-roots", "parallel: 2\n" + "".join(
+            f"run pre-merge: {c}\n" for c in commands))
+        self.commit()
+        self.local_report(dict(zip(commands, (1, 2))))
+        spy, log = self.helper_spy()
+        env = {k: v for k, v in os.environ.items() if k != "TESTS_LANE"}
+        env["TESTS_LANE"] = "pre-merge"
+        env["PATH"] = spy + os.pathsep + str(Path(SH).parent) + os.pathsep + env.get("PATH", "")
+        result = subprocess.run([SH, (GATES / "tests.sh").as_posix()], cwd=self.repo,
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(sorted(self.started()), ["A", "B"])
+        self.assertFalse(log.exists(), "the helper was called")
+        self.assertNotIn(self.NO_TIMES, result.stdout)
+
     def worktree_lines(self) -> int:
         return len(self.git("worktree", "list").splitlines())
 
@@ -1363,12 +1500,32 @@ class Typecheck(GateCase):
 
 
 def path_without(*tools: str, python: bool = True) -> str | None:
-    """A PATH holding only the shell, git and (optionally) python, or None where one of
-    `tools` lives in one of those folders and so cannot be taken away."""
+    """A PATH holding only the shell, git (with its own executable folders) and
+    (optionally) python, or None where one of `tools` lives in one of those folders and
+    so cannot be taken away."""
     dirs: list[str] = []
-    for exe in (SH, shutil.which("python") if python else None, shutil.which("git")):
+    for exe in (SH, shutil.which("python") if python else None):
         if exe and str(Path(exe).parent) not in dirs:
             dirs.append(str(Path(exe).parent))
+    try:
+        proc = subprocess.run(
+            ["git", "--exec-path"], capture_output=True, text=True, timeout=10
+        )
+        out = proc.stdout.strip() if proc.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    if out:
+        exec_dir = Path(out)
+        for folder in (exec_dir, exec_dir.parent.parent / "bin"):
+            if (
+                folder.is_dir()
+                and str(folder) not in dirs
+                and not shutil.which("python", path=str(folder))
+            ):
+                dirs.append(str(folder))
+    git = shutil.which("git")
+    if git and str(Path(git).parent) not in dirs:
+        dirs.append(str(Path(git).parent))
     path = os.pathsep.join(dirs)
     if any(shutil.which(tool, path=path) for tool in tools):
         return None
@@ -1852,6 +2009,22 @@ class SelfRender(GateCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("no python that can import yaml", result.stdout)
 
+    def test_git_that_cannot_run_is_refused_never_passed(self):
+        sha = self.profile(self.PASSING_SYNC)
+        shell_dir = str(Path(SH).parent)
+        if shutil.which("git", path=shell_dir):
+            self.skipTest("git lives beside sh here; cannot hide it")
+        with unittest.mock.patch.dict(os.environ, {"PATH": shell_dir}):
+            result = self.run_gate(sha)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("REFUSED: git cannot read commit", result.stdout)
+
+    def test_a_commit_git_cannot_read_is_refused(self):
+        self.profile(self.PASSING_SYNC)
+        result = self.run_gate("0" * 40)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("REFUSED: git cannot read commit", result.stdout)
+
     @unittest.skipUnless(PYTHON_HAS_YAML, "python cannot import yaml")
     def test_rendered_copies_that_match_pass(self):
         result = self.run_gate(self.profile(self.PASSING_SYNC))
@@ -1876,13 +2049,6 @@ class SelfRender(GateCase):
         self.write("core/sync.py", self.FAILING_SYNC)
         result = self.run_gate(sha)
         self.assertEqual(result.returncode, 0, result.stdout)
-
-    @unittest.skipUnless(PYTHON_HAS_YAML, "python cannot import yaml")
-    def test_a_hex_commit_the_repo_does_not_hold_is_not_applicable(self):
-        self.profile(self.PASSING_SYNC)
-        result = self.run_gate("0123456789abcdef0123456789abcdef01234567")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("Not a profile source repository", result.stdout)
 
 
 class TestProvenance(GateCase):

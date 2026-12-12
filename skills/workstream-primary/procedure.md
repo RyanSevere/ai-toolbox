@@ -223,7 +223,7 @@ operator's turn. For a primary that means:
 
 - A next step only the operator's next prompt can start is either started or asked
   as a numbered DC. A turn with neither is a stall the operator has to notice.
-- While a push, rollout hold, CI run or other session is pending, hand agent-ready
+- While a push, rollout or release hold, CI run or other session is pending, hand agent-ready
   tickets to workers and refine the next tickets: a primary that sits `pending push`
   with an agent-ready ticket unclaimed wastes the wait. Only the push waits;
   commits carry on.
@@ -243,8 +243,8 @@ not a real decision.
 - **Incidental findings** get a verdict out loud, as `AGENTS.md` ("Conduct") says,
   and a tangent goes to a session of its own as `.claude/rules/claude-code.md`
   ("Tangents") says. Before proposing a ticket, search the tracker for a duplicate,
-  check the other workstreams' exchanges, and check whether a pending rollout fixes
-  it. Claude Code only: ask the orchestrator by message whether another chat already
+  check the other workstreams' exchanges, and check whether a pending rollout or
+  rules release fixes it. Claude Code only: ask the orchestrator by message whether another chat already
   has it; elsewhere, read the other exchanges.
   <!-- requires: tracker.query -->
   Run the duplicate search through {{tracker.query}}.
