@@ -3,7 +3,7 @@
 # Path: {PROJECT_ROOT}/hooks/title-prefix/prefixes.yaml
 # Created by: Ryan Severe
 # Created: 2026-11-21
-# Last Updated: 2026-11-25
+# Last Updated: 2026-12-13
 # Description: The core's default session-title status prefixes and the rule
 #              each one is graded by. hook.py reads the rendered copy beside
 #              it. A profile replaces this list whole with a title_prefixes
@@ -69,7 +69,8 @@ prefixes:
   - prefix: complete
     rule: no-ask
   # Something unattended, named by <x>, runs overnight and the session resumes on it in
-  # the morning. An ask held for the morning is "holding pending desk", never this.
+  # the morning. An ask held for the desk, overnight or in an away hold, is
+  # "holding pending desk", never this.
   - label: "overnight <x>"
     pattern: "overnight .+"
     rule: no-ask
