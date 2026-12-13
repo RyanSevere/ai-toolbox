@@ -3,7 +3,7 @@
 # Path: {PROJECT_ROOT}/tests/test_cleanup.py
 # Created by: Ryan Severe
 # Created: 2026-11-07
-# Last Updated: 2026-11-08
+# Last Updated: 2026-12-13
 # Description: The workstream scratch cleanup, against a real
 #              temporary repository with an origin, worktrees and branches.
 ################################################################################
@@ -271,6 +271,143 @@ class Apply(Repo):
         self.assertEqual(code, 0, out)
         self.assertFalse(self.ws.exists())
         self.assertTrue(other.exists())
+
+
+def refused_lines(out: str) -> list[str]:
+    """The REFUSED lines of a run's output, with path separators made forward slashes."""
+    return [line.replace("\\", "/") for line in out.splitlines() if "REFUSED" in line]
+
+
+class ForeignRepo(Repo):
+    """The Repo fixture plus a second repository, with its own origin, whose worktree
+    sits inside the same workstream folder."""
+
+    def setUp(self):
+        super().setUp()
+        origin = self.tmp / "other-origin.git"
+        git(self.tmp, "init", "--quiet", "--bare", "-b", "main", str(origin))
+        self.other = self.tmp / "other"
+        git(self.tmp, "init", "--quiet", "-b", "main", str(self.other))
+        for key, value in (("user.name", "t"), ("user.email", "t@example.invalid"),
+                           ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
+            git(self.other, "config", key, value)
+        (self.other / "readme.txt").write_text("r\n", encoding="utf-8")
+        git(self.other, "add", "-A")
+        git(self.other, "commit", "--quiet", "-m", "initial")
+        git(self.other, "remote", "add", "origin", str(origin))
+        git(self.other, "push", "--quiet", "-u", "origin", "main")
+        git(self.other, "remote", "set-head", "origin", "main")
+        self.foreign = self.ws / "wt-foreign-1"
+        git(self.other, "worktree", "add", "--quiet", "-b", "foreign-1-merged",
+            str(self.foreign), "main")
+
+    def snapshot(self) -> tuple:
+        return (super().snapshot(),
+                sorted(p.relative_to(self.tmp).as_posix() for p in self.scratch.rglob("*")),
+                git(self.other, "branch", "--list"),
+                git(self.other, "worktree", "list", "--porcelain"))
+
+    def commit_in_foreign(self) -> None:
+        (self.foreign / "work.txt").write_text("w\n", encoding="utf-8")
+        git(self.foreign, "add", "-A")
+        git(self.foreign, "commit", "--quiet", "-m", "unmerged work")
+
+    def assert_refused_unchanged(self, *args: str, needles: tuple[str, ...]) -> None:
+        before = self.snapshot()
+        code, out = self.run_cleanup(*args)
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(any(all(n in line.lower() for n in needles) for line in refused_lines(out)),
+                        f"no REFUSED line holds {needles}: {out}")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_dirty_foreign_worktree_is_refused_in_the_listing_and_the_apply(self):
+        """Intent: a foreign worktree is judged by the same merged-and-clean check as the
+        tool's own, and one that fails it is refused and named."""
+        (self.foreign / "dirty.txt").write_text("d\n", encoding="utf-8")
+        self.assert_refused_unchanged("--ws", WS, needles=("wt-foreign-1", "dirty"))
+        self.assert_refused_unchanged("--ws", WS, "--apply", needles=("wt-foreign-1", "dirty"))
+        self.assertTrue((self.foreign / "dirty.txt").exists())
+
+    def test_an_unmerged_foreign_worktree_is_refused_in_the_listing_and_the_apply(self):
+        """Intent: a foreign worktree with a commit not on its own repository's remote default
+        branch is refused and named, never judged against this repository's branch."""
+        self.commit_in_foreign()
+        self.assert_refused_unchanged("--ws", WS, needles=("wt-foreign-1", "not merged"))
+        self.assert_refused_unchanged("--ws", WS, "--apply", needles=("wt-foreign-1", "not merged"))
+        self.assertTrue((self.foreign / "work.txt").exists())
+
+    def test_a_merged_clean_foreign_worktree_is_listed_whole_and_removed_through_its_repository(self):
+        """Intent: a foreign worktree that is merged and clean is listed as a worktree, not
+        file by file, and removed through its own repository, which keeps its branch."""
+        (self.foreign / "inside.txt").write_text("i\n", encoding="utf-8")
+        git(self.foreign, "add", "inside.txt")
+        git(self.foreign, "commit", "--quiet", "-m", "merged work")
+        git(self.foreign, "push", "--quiet", "origin", "HEAD:main")
+        git(self.other, "fetch", "--quiet", "origin")
+        code, out = self.run_cleanup("--ws", WS)
+        self.assertEqual(code, 0, out)
+        self.assertIn("wt-foreign-1", out)
+        self.assertNotIn("inside.txt", out)
+        self.assertNotIn("wt-foreign-1/", out.replace("\\", "/"))
+        code, out = self.run_cleanup("--ws", WS, "--apply")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(self.foreign.exists())
+        self.assertNotIn("wt-foreign-1", git(self.other, "worktree", "list", "--porcelain"))
+        self.assertIn("foreign-1-merged", git(self.other, "branch", "--list"))
+
+    def test_a_git_file_pointing_nowhere_is_refused_and_named(self):
+        """Intent: a .git file whose gitdir: line points nowhere is malformed, so it is refused
+        and the output names the file."""
+        stray = self.ws / "stray"
+        stray.mkdir()
+        (stray / ".git").write_text(f"gitdir: {self.tmp / 'nowhere'}\n", encoding="utf-8")
+        before = self.snapshot()
+        code, out = self.run_cleanup("--ws", WS)
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(any("stray/.git" in line for line in refused_lines(out)), out)
+        code, out = self.run_cleanup("--ws", WS, "--apply")
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.snapshot(), before)
+
+
+class LinkRepo(Repo):
+    """The Repo fixture plus a directory link, inside the workstream folder, to a directory
+    outside it."""
+
+    def setUp(self):
+        super().setUp()
+        self.target = self.tmp / "link-target"
+        self.target.mkdir()
+        (self.target / "precious.txt").write_text("p\n", encoding="utf-8")
+        (self.target / "deep").mkdir()
+        (self.target / "deep" / "more.txt").write_text("m\n", encoding="utf-8")
+        self.link = self.ws / "deps"
+        try:
+            os.symlink(self.target, self.link, target_is_directory=True)
+        except OSError as symlink_error:
+            try:
+                import _winapi
+                _winapi.CreateJunction(str(self.target), str(self.link))
+            except (ImportError, AttributeError, OSError) as junction_error:
+                self.skipTest(f"cannot make a directory link here: {symlink_error}; "
+                              f"{junction_error}")
+
+    def target_files(self) -> list[str]:
+        return sorted(p.relative_to(self.target).as_posix() for p in self.target.rglob("*"))
+
+    def test_a_link_is_named_in_the_listing_and_refuses_the_apply(self):
+        """Intent: a link under the folder refuses the apply, the listing names it, and the
+        tool never unlinks or deletes it or anything it points at."""
+        before = self.target_files()
+        code, out = self.run_cleanup("--ws", WS)
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(any("deps" in line and "link" in line.lower() for line in refused_lines(out)),
+                        out)
+        code, out = self.run_cleanup("--ws", WS, "--apply")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(self.ws.exists())
+        self.assertTrue(os.path.lexists(self.link))
+        self.assertEqual(self.target_files(), before)
 
 
 if __name__ == "__main__":
