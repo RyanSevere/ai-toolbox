@@ -4,13 +4,11 @@
 # Path: {PROJECT_ROOT}/tests/test_hook_data_stamp.py
 # Created by: Ryan Severe
 # Created: 2026-11-23
-# Last Updated: 2026-11-23
+# Last Updated: 2026-12-13
 # Description: A hook's rendered data file carries the generated-from stamp
 #              within the first 40 lines, so a change set made only of
 #              rendered files is judged rendered-only and skips the tests gate.
 #              Pins the title-prefix hook's prefixes.yaml.
-################################################################################
-#              given to the test-writer role.
 ################################################################################
 # ===========================================================================
 #
