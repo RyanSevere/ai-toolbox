@@ -99,7 +99,7 @@ def metadata_problems(block: list[str], rel: str) -> list[str]:
 
 
 def art_problems(lines: list[str], end: int, rel: str) -> list[str]:
-    if any(ART.match(line) for line in lines[end + 1:]):
+    if end + 1 < len(lines) and ART.match(lines[end + 1]):
         return []
     return [f"{rel}: header has no art block after the metadata block"]
 
