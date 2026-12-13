@@ -91,7 +91,8 @@ operator reads a dozen sessions at a glance by it. The ten prefixes:
 - `working`: a turn is running. Set at the start of every turn, replaced before the
   reply.
 - `needs you`: the latest reply has an open DC or operator step for the operator.
-- `holding pending desk`: night mode; there is an ask, held until morning.
+- `holding pending desk`: there is an ask, held until the desk. It covers night mode,
+  and an away period in which the operator has held every ask until the desk.
 - `pending push`: a push or its gates are running, and nothing is asked.
 - `pending workers`: the session's remaining work all waits on its own workers, and
   nothing is asked.
@@ -105,7 +106,7 @@ operator reads a dozen sessions at a glance by it. The ten prefixes:
 - `overnight <x>`: something unattended runs overnight, and the session resumes on
   it in the morning. `<x>` names that thing in a few words, for example
   `overnight local factory test xyz`. Nothing is asked; a question held for the
-  morning is `holding pending desk`.
+  desk, in the morning or after an away hold, is `holding pending desk`.
 - `parked until <x>`: deliberately idle until a named event. A parked session is
   always archived, and a watcher brings it back (Parking, below).
 
@@ -120,7 +121,7 @@ Rules:
   turn, and again before the reply, from what the reply needs.
 - **Before the reply.** Set the prefix the reply calls for before writing it, and check
   it against the STATUS line, mini turns included. `needs operator:` other than `none` means `needs you`, or
-  `holding pending desk` in night mode.
+  `holding pending desk` in night mode, or in an away period with every ask held.
 - A wait on the session's own work always names what it waits on: `pending workers`
   for its workers, `pending push` for its push, `pending ci` for its pull request's
   checks or a background task it started. No such wait is left bare.
@@ -294,7 +295,7 @@ primary asks in each:
 - **Night:** keep pushing, and fix and push a failed push or red gates. Hold anything
   that needs the operator: no chat ask, no queued ask. The title is
   `holding pending desk` (the title prefix section above), and the STATUS line says
-  what is held.
+  what is held. An away period with every ask held uses the same prefix.
 
 Rules:
 
