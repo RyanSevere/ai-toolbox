@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_layer_rulings.py
 # Created by: Ryan Severe
 # Created: 2026-11-23
-# Last Updated: 2026-11-26
+# Last Updated: 2026-12-13
 # Description: The layer-skill rulings. The workstream-primary and orchestrator
 #              skills state that information goes on STATUS and a message is for
 #              action, that no rotation starts while Remote Control is on, that
@@ -95,6 +95,32 @@ def between(path: Path, start: str, end: str) -> str:
     if stop < 0:
         raise AssertionError(f"{path.name}: end marker not found after {start!r}: {end!r}")
     return text[begin:stop]
+
+
+def blocks(path: Path) -> list[str]:
+    """The squashed bullets and paragraphs of a file. A bullet runs to the next line
+    that starts a bullet at the same or a lower indent, or to a blank line; a line
+    that is not a bullet continues the block above it."""
+    out: list[str] = []
+    current: list[str] = []
+    indent = 0
+
+    def close() -> None:
+        if current:
+            out.append(squash(" ".join(current)))
+            current.clear()
+
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            close()
+            continue
+        lead = len(line) - len(line.lstrip())
+        if line.lstrip().startswith("- ") and (not current or lead <= indent):
+            close()
+            indent = lead
+        current.append(line)
+    close()
+    return out
 
 
 class LayerRulings(unittest.TestCase):
@@ -239,7 +265,8 @@ class LayerRulings(unittest.TestCase):
         line, and saying layers 1 and 2 require it."""
         text = SPEC.read_text(encoding="utf-8")
         match = re.search(r"^## STATUS footer\s*$", text, re.MULTILINE)
-        self.assertIsNotNone(match, "no '## STATUS footer' section in the spec")
+        if match is None:
+            raise AssertionError("no '## STATUS footer' section in the spec")
         section = squash(re.split(r"^## ", text[match.end():], maxsplit=1, flags=re.MULTILINE)[0])
         for field in ("needs operator:", "workers running:", "background tasks:"):
             self.assertIn(field, section)
@@ -297,6 +324,43 @@ class LayerRulings(unittest.TestCase):
                           "## STATUS footer")
         self.assertIn("after `Mode:`", section)
         self.assertNotIn("on the first line after the header", section)
+
+    def test_release_pull_request_bullet_requires_a_tightens_a_gate_heading(self):
+        """Intent: the ruling that release notes list every change that tightens a gate -
+        the bullet in AGENTS.md naming the `dev` to `main` release pull request requires
+        a `Tightens a gate` heading in its body, listing each change that refuses
+        something accepted before, or reading `None.`"""
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        bullets = [squash(line) for line in text.splitlines()
+                   if line.startswith("- ")
+                   and "`dev` to `main` release pull request" in line]
+        self.assertEqual(len(bullets), 1,
+                         f"expected one bullet naming the release pull request, found {len(bullets)}")
+        self.assertIn("Tightens a gate", bullets[0])
+        self.assertIn("None.", bullets[0])
+
+    def test_holding_pending_desk_bullet_names_night_mode_and_an_away_hold(self):
+        """Intent: the ruling that `holding pending desk` also covers an away period in
+        which the operator has held every ask - its bullet in the Title prefix section
+        names both night mode and an away period."""
+        bullets = [b for b in blocks(PRIMARY) if b.startswith("- `holding pending desk`:")]
+        self.assertEqual(len(bullets), 1,
+                         f"expected one `holding pending desk` bullet, found {len(bullets)}")
+        self.assertRegex(bullets[0], r"(?i)\bnight\b")
+        self.assertRegex(bullets[0], r"(?i)\baway\b")
+
+    def test_no_line_ties_the_holding_prefix_to_night_mode_alone(self):
+        """Intent: the ruling that `holding pending desk` also covers an away hold - no
+        bullet or paragraph of the skill that names the prefix ties it to night or
+        morning without also naming an away period."""
+        offenders = []
+        for block in blocks(PRIMARY):
+            if "holding pending desk" not in block:
+                continue
+            rest = block.replace("`holding pending desk`", "").replace("holding pending desk", "")
+            if re.search(r"(?i)\b(night|morning)\b", rest) and not re.search(r"(?i)\baway\b", rest):
+                offenders.append(block[:100])
+        self.assertEqual(offenders, [], "night or morning without away beside the prefix")
 
 
 if __name__ == "__main__":

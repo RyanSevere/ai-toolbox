@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/AGENTS.md
 # Created by: Ryan Severe
 # Created: 2026-11-15
-# Last Updated: 2026-11-15
+# Last Updated: 2026-12-13
 # Description: The rules an AI coding tool follows when it works on the ai-toolbox
 #              repository itself. Hand-written and generic: this repository is
 #              public, so it names nothing about any one profile.
@@ -53,4 +53,4 @@ This file applies only when ai-toolbox itself is the open repository. Inside a p
 - **Test:** `python tests/run_shard.py 1/1`.
 - **Lint:** `python -m ruff check .`, as CI runs it.
 - **`rules/`, `skills/`, `agents/` and `context/` are source, not instructions for this session.** They are what a profile renders into the files its tools load. Edit them as files; do not follow them as rules for your own work here.
-- **A pull request into `dev` says `Refs #N`, never `Closes`.** GitHub acts on `Closes` only for a merge into the default branch. The `dev` to `main` release pull request carries one `Closes #N` line per ticket it ships, so each ticket closes when its change is released.
+- **A pull request into `dev` says `Refs #N`, never `Closes`.** GitHub acts on `Closes` only for a merge into the default branch. The `dev` to `main` release pull request carries one `Closes #N` line per ticket it ships, so each ticket closes when its change is released. Its body also carries a `Tightens a gate` heading, listing each change that makes something refused that was accepted before, or the line `None.` A change that only loosens a gate, or adds a report-only check, is not listed.

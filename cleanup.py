@@ -3,11 +3,13 @@
 # Path: {PROJECT_ROOT}/cleanup.py
 # Created by: Ryan Severe
 # Created: 2026-11-07
-# Last Updated: 2026-11-08
+# Last Updated: 2026-12-13
 # Description: Lists, then removes in one call, everything a workstream owns in
 #              scratch/<objective>/ - its files, its worktrees and their merged
-#              branches. Refuses a dirty worktree or unmerged work rather than
-#              discarding it. Runs once, when the objective is done.
+#              branches. Worktrees of another repository are judged and removed
+#              through that repository, which keeps its branches. Refuses a dirty
+#              worktree, unmerged work, or a directory link rather than
+#              discarding or following it. Runs once, when the objective is done.
 ################################################################################
 # ===========================================================================
 #
@@ -71,6 +73,9 @@ class Worktree:
     head: str
     branch: str | None
     problems: list[str] = field(default_factory=list)
+    # The root of the repository a foreign worktree belongs to; None for the running one's own.
+    root: Path | None = None
+    default: str | None = None
 
 
 @dataclass
@@ -81,10 +86,11 @@ class Inventory:
     default: str | None
     worktrees: list[Worktree]
     files: list[str]
+    refusals: list[str] = field(default_factory=list)
 
     @property
     def problems(self) -> list[str]:
-        return [p for wt in self.worktrees for p in wt.problems]
+        return [p for wt in self.worktrees for p in wt.problems] + self.refusals
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -169,7 +175,7 @@ def judge(root: Path, wt: Worktree, default: str) -> None:
     elif status.stdout.strip():
         count = len(status.stdout.strip().splitlines())
         wt.problems.append(f"{label} is dirty - {count} changed file(s)")
-    merged = git(root, "merge-base", "--is-ancestor", wt.head, default)
+    merged = git(wt.root or root, "merge-base", "--is-ancestor", wt.head, default)
     what = f"branch {wt.branch}" if wt.branch else f"detached commit {wt.head[:12]}"
     if merged.returncode == 1:
         wt.problems.append(f"{label}: {what} is not merged into {default}")
@@ -178,12 +184,81 @@ def judge(root: Path, wt: Worktree, default: str) -> None:
                            f"{merged.stderr.strip()}")
 
 
+def is_link(path: Path) -> bool:
+    """A symbolic link, or on Python 3.12 and later a junction."""
+    isjunction = getattr(os.path, "isjunction", None)
+    return os.path.islink(path) or bool(isjunction and isjunction(path))
+
+
+def foreign_worktrees(directory: Path, own: list[Worktree]) -> tuple[list[Worktree], list[str]]:
+    """Worktrees of other repositories: directories under the folder with a .git file that are
+    not the running repository's own. Returns them, and a problem for each .git file git cannot
+    read. Does not descend into a worktree or a link."""
+    skip = {key(wt.path) for wt in own}
+    found: list[Worktree] = []
+    broken: list[str] = []
+    for current, dirs, names in os.walk(directory):
+        here = Path(current)
+        dirs[:] = sorted(d for d in dirs if key(here / d) not in skip and not is_link(here / d))
+        if ".git" not in names or key(here) in skip or here == directory:
+            continue
+        dirs[:] = []
+        label = (here / ".git").relative_to(directory).as_posix()
+        try:
+            head = git_out(here, "rev-parse", "HEAD")
+            branch = git(here, "symbolic-ref", "--quiet", "--short", "HEAD")
+            found.append(Worktree(here.resolve(), head, branch.stdout.strip() or None,
+                                  root=repo_root(here)))
+        except CleanupError as exc:
+            broken.append(f"{label}: git cannot read this worktree - {exc}")
+    return found, broken
+
+
+def judge_foreign(root: Path, worktrees: list[Worktree]) -> None:
+    """Judge each foreign worktree against its own repository's remote default branch."""
+    defaults: dict[str, str | CleanupError] = {}
+    for wt in worktrees:
+        repo = wt.root
+        if repo is None:
+            continue
+        if key(repo) not in defaults:
+            try:
+                defaults[key(repo)] = default_branch(repo)
+            except CleanupError as exc:
+                defaults[key(repo)] = exc
+        default = defaults[key(repo)]
+        if isinstance(default, CleanupError):
+            wt.problems.append(f"{wt.path.relative_to(root).as_posix() if within(wt.path, root) else wt.path}"
+                               f": {default}")
+            continue
+        wt.default = default
+        judge(root, wt, default)
+
+
+def links_in(directory: Path) -> list[str]:
+    """A problem for every directory link under the folder, with the command that removes the
+    link and leaves its target. Does not descend into one."""
+    found: list[str] = []
+    for current, dirs, _names in os.walk(directory):
+        here = Path(current)
+        for d in sorted(dirs):
+            path = here / d
+            if is_link(path):
+                remove = f'cmd /c rmdir "{path}"' if os.name == "nt" else f'rm "{path}"'
+                found.append(f"link {path.relative_to(directory).as_posix()} - remove the link "
+                             f"and keep its target with: {remove}")
+        dirs[:] = sorted(d for d in dirs if not is_link(here / d))
+    return found
+
+
 def files_in(directory: Path, worktrees: list[Worktree]) -> list[str]:
-    """Every file under the directory, not descending into a worktree: git removes those."""
+    """Every file under the directory, not descending into a worktree (git removes those) or a
+    link."""
     skip = {key(wt.path) for wt in worktrees}
     found: list[str] = []
     for current, dirs, names in os.walk(directory):
-        dirs[:] = sorted(d for d in dirs if key(Path(current) / d) not in skip)
+        dirs[:] = sorted(d for d in dirs
+                         if key(Path(current) / d) not in skip and not is_link(Path(current) / d))
         for name in sorted(names):
             found.append((Path(current) / name).relative_to(directory).as_posix())
     return found
@@ -197,7 +272,12 @@ def inventory(cwd: Path, name: str) -> Inventory:
     default = default_branch(root) if worktrees else None
     for wt in worktrees:
         judge(root, wt, default)
-    return Inventory(root, name, directory, default, worktrees, files_in(directory, worktrees))
+    foreign, broken = foreign_worktrees(directory, worktrees)
+    judge_foreign(root, foreign)
+    links = links_in(directory)
+    everything = worktrees + foreign
+    return Inventory(root, name, directory, default, everything, files_in(directory, everything),
+                     broken + links)
 
 
 def report(inv: Inventory) -> None:
@@ -207,7 +287,8 @@ def report(inv: Inventory) -> None:
     print(f"worktrees ({len(inv.worktrees)}):")
     for wt in inv.worktrees:
         what = f"branch {wt.branch}" if wt.branch else f"detached at {wt.head[:12]}"
-        state = "refused" if wt.problems else f"merged into {inv.default}, clean"
+        state = ("refused" if wt.problems
+                 else f"merged into {wt.default or inv.default}, clean")
         print(f"  {wt.path.relative_to(inv.directory).as_posix()}  {what}  {state}")
     print(f"files ({len(inv.files)}):")
     for rel in inv.files:
@@ -230,10 +311,11 @@ def remove_tree(directory: Path) -> None:
 def apply(inv: Inventory) -> None:
     """Worktrees, then their branches, then the directory; each read back afterwards."""
     for wt in inv.worktrees:
-        git_out(inv.root, "worktree", "remove", str(wt.path))
+        git_out(wt.root or inv.root, "worktree", "remove", str(wt.path))
         print(f"removed worktree {wt.path.relative_to(inv.directory).as_posix()}")
     for wt in inv.worktrees:
-        if wt.branch:
+        # A foreign worktree's branch belongs to its own repository, which keeps it.
+        if wt.branch and wt.root is None:
             # -d judges against HEAD or the upstream, either of which can trail the remote's
             # default branch; judge() has already established the branch is merged there.
             git_out(inv.root, "branch", "-D", wt.branch)
@@ -241,11 +323,15 @@ def apply(inv: Inventory) -> None:
     remove_tree(inv.directory)
     left = [f"{SCRATCH}/{inv.name} still exists"] if inv.directory.exists() else []
     for wt in inv.worktrees:
-        if wt.branch and git(inv.root, "rev-parse", "--verify", "--quiet",
-                             f"refs/heads/{wt.branch}").returncode == 0:
+        if wt.branch and wt.root is None and git(
+                inv.root, "rev-parse", "--verify", "--quiet",
+                f"refs/heads/{wt.branch}").returncode == 0:
             left.append(f"branch {wt.branch} still exists")
     if worktrees_in(inv.root, inv.directory):
         left.append("a worktree is still registered inside it")
+    for repo in {key(wt.root): wt.root for wt in inv.worktrees if wt.root}.values():
+        if worktrees_in(repo, inv.directory):
+            left.append(f"a worktree of {repo.name} is still registered inside it")
     if left:
         raise CleanupError("removal did not complete: " + "; ".join(left))
     print(f"removed {SCRATCH}/{inv.name}")
