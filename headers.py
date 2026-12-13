@@ -52,7 +52,7 @@ FIELDS = ("File", "Path", "Created by", "Created", "Last Updated", "Description"
 # goes elsewhere or breaks what they are for.
 ROOT_FILES = ("LICENSE", "VERSION")
 SUFFIXES = (".json", ".jsonl")
-PREFIXES = ("skills/edge-cases/", "skills/product-docs/templates/")
+PREFIXES = ("skills/edge-cases/", "skills/product-docs/templates/", "examples/profile/")
 
 RULE = re.compile(r"^#{10,}\s*$")
 ART = re.compile(r"^#\s*={10,}")
