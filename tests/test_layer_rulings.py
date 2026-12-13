@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_layer_rulings.py
 # Created by: Ryan Severe
 # Created: 2026-11-23
-# Last Updated: 2026-11-26
+# Last Updated: 2026-12-13
 # Description: The layer-skill rulings. The workstream-primary and orchestrator
 #              skills state that information goes on STATUS and a message is for
 #              action, that no rotation starts while Remote Control is on, that
@@ -297,6 +297,20 @@ class LayerRulings(unittest.TestCase):
                           "## STATUS footer")
         self.assertIn("after `Mode:`", section)
         self.assertNotIn("on the first line after the header", section)
+
+    def test_release_pull_request_bullet_requires_a_tightens_a_gate_heading(self):
+        """Intent: the ruling that release notes list every change that tightens a gate -
+        the bullet in AGENTS.md naming the `dev` to `main` release pull request requires
+        a `Tightens a gate` heading in its body, listing each change that refuses
+        something accepted before, or reading `None.`"""
+        text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        bullets = [squash(line) for line in text.splitlines()
+                   if line.startswith("- ")
+                   and "`dev` to `main` release pull request" in line]
+        self.assertEqual(len(bullets), 1,
+                         f"expected one bullet naming the release pull request, found {len(bullets)}")
+        self.assertIn("Tightens a gate", bullets[0])
+        self.assertIn("None.", bullets[0])
 
 
 if __name__ == "__main__":
