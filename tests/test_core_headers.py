@@ -60,15 +60,18 @@ RULE = "#" * 80
 ART = "# " + "=" * 75
 
 
-def header_text(skip: str = "", art: str | None = ART, shebang: bool = False) -> str:
-    """A complete header in the core's style; `skip` drops one field, `art` None drops the art."""
+def header_text(skip: str = "", art: str | None = ART, shebang: bool = False,
+                body: bool = True) -> str:
+    """A complete header in the core's style; `skip` drops one field, `art` None drops the art,
+    `body` False leaves off the shell statement after it."""
     lines = ["#!/bin/sh"] if shebang else []
     lines.append(RULE)
     lines += [f"# {name}: value" for name in FIELDS if name != skip]
     lines.append(RULE)
     if art is not None:
         lines += [art, "#", "# any art at all", "#", art]
-    lines += ["", "", "echo hello", ""]
+    if body:
+        lines += ["", "", "echo hello", ""]
     return "\n".join(lines)
 
 
@@ -147,6 +150,20 @@ class Judge(unittest.TestCase):
         """Intent: the file-header rule, rules/spec-file-headers.md - a shebang comes
         first and the header starts on line 2."""
         self.assertEqual(self.judge("tools/run.sh", header_text(shebang=True)), [])
+
+    def test_markdown_header_in_an_html_comment_passes(self):
+        """Intent: the core's markdown files carry the same block inside an HTML comment
+        (see githooks/README.md) - such a header has no problems."""
+        text = "<!--\n" + header_text(body=False) + "\n-->\n\n# Title\n\nText\n"
+        self.assertEqual(self.judge("docs/guide.md", text), [])
+
+    def test_markdown_without_a_header_names_the_file(self):
+        """Intent: the core's markdown files carry the same block inside an HTML comment
+        (see githooks/README.md) - a heading is not a header comment, so a file with only
+        a heading gives one message naming the file."""
+        found = self.judge("docs/guide.md", "# Title\n\nText\n")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("docs/guide.md", found[0])
 
     def test_not_judged(self):
         """Intent: the core header check spec - these files are not judged, so the result
