@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gate_report.py
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-12-13
+# Last Updated: 2026-12-14
 # Description: Covers the exit criteria of the gate report check plus the ways a
 #              report can be present and still worthless. Every case asserts
 #              that the answer is a refusal rather than a pass, because the
@@ -94,20 +94,19 @@ class GateList(unittest.TestCase):
         action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
         self.assertEqual(action["inputs"]["gate-config"]["default"], gr.DEFAULT_GATE_CONFIG_FILE)
 
-    def test_the_no_report_path_runs_the_tests_gate_before_the_merge_cover_check(self):
-        """Intent: the operator's ruling that the report check itself runs the tests gate
-        on a merge commit with no report, and hands the verdict to the merge-cover check."""
+    def test_the_no_report_path_does_not_yet_run_the_tests_gate(self):
+        """Intent: the operator's ruling to withdraw the merge-commit test run until a
+        profile can declare what its suite needs on a bare runner. On its first real run
+        the runner could not import the profile's test dependencies, so every server-side
+        merge was refused. The no-report path runs no tests gate and passes no verdicts."""
         action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
         steps = action["runs"]["steps"]
-        runs = [i for i, s in enumerate(steps)
-                if "rerun.sh" in s.get("run", "") and s.get("env", {}).get("RERUN_GATES") == "tests"]
-        self.assertEqual(len(runs), 1, "one step runs rerun.sh with RERUN_GATES: tests")
-        self.assertIn("steps.fetch.outputs.found != 'yes'", steps[runs[0]].get("if", ""))
-        covers = [i for i, s in enumerate(steps) if "--merge-cover" in s.get("run", "")]
+        runs = [s for s in steps if s.get("env", {}).get("RERUN_GATES")]
+        self.assertEqual(runs, [], "no step runs a gate by name on the no-report path")
+        covers = [s for s in steps if "--merge-cover" in s.get("run", "")]
         self.assertEqual(len(covers), 1)
-        self.assertLess(runs[0], covers[0])
-        call = steps[covers[0]]["run"].split("--merge-cover")[1].split("2>&1")[0]
-        self.assertIn("--rerun", call)
+        call = covers[0]["run"].split("--merge-cover")[1].split("2>&1")[0]
+        self.assertNotIn("--rerun", call)
 
     def file(self, text: str) -> Path:
         handle = tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n")
