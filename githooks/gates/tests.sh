@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/tests.sh
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-12-12
+# Last Updated: 2026-12-13
 # Description: Runs each test command a repository declares with a 'run:' line
 #              in test-roots, in its gate-config config-dir, and refuses the
 #              push if any fails. Given a pushed commit, the commands run in a
@@ -31,6 +31,10 @@
 #              suites see the push's own range only when the newest local report
 #              for the remote tip shows the tests gate passed; otherwise the range
 #              widens to the merge-base with the deploy branch.
+#              A push whose changed files are all rendered output is skipped only
+#              when the pushed ref is not the deploy branch and the pushed commit
+#              has exactly one parent; a push to the deploy branch, a merge
+#              commit, or a commit whose parents cannot be counted runs the tests.
 #              Run in parallel, the commands start slowest first by the times in
 #              the newest local push report (lib/command_times.py), declared
 #              order where there is none.
@@ -134,8 +138,22 @@ fi
 skip_from="${2:-}"
 [ "$range_widen" -eq 0 ] || skip_from="$range_base"
 if rendered_only "${1:-}" "$skip_from"; then
-  echo "skipped: every file in ${skip_from}..${1} is rendered output, which this repo's tests do not read"
-  exit 0
+  # The skip is for a branch's single-parent commit. Where code lands - a push to the deploy
+  # branch, or a commit with two or more parents - the rendered files are part of the tree
+  # the tests must see. A parent count git cannot read is not one parent.
+  skip_bypass=""
+  if [ -n "${PUSH_REMOTE_REF:-}" ] && skip_deploy="$(gate_config deploy-branch)" \
+      && [ "$PUSH_REMOTE_REF" = "refs/heads/$skip_deploy" ]; then
+    skip_bypass="a push to the deploy branch"
+  elif ! skip_parents="$(git rev-list --parents -n 1 "${1:-}" 2>/dev/null)" \
+      || [ "$(printf '%s\n' "$skip_parents" | wc -w | tr -d ' ')" -ne 2 ]; then
+    skip_bypass="a merge commit or a commit whose parents cannot be counted"
+  fi
+  if [ -z "$skip_bypass" ]; then
+    echo "skipped: every file in ${skip_from}..${1} is rendered output, which this repo's tests do not read"
+    exit 0
+  fi
+  echo "rendered-only, but $skip_bypass: the tests run"
 fi
 
 # shellcheck source=/dev/null
