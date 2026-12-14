@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_run_shard.py
 # Created by: Ryan Severe
 # Created: 2026-09-28
-# Last Updated: 2026-11-24
+# Last Updated: 2026-12-14
 # Description: Proves the sharded suite runs every test class exactly once: the
 #              shards partition the classes. A class no shard runs would look
 #              like coverage and run nowhere. Each profile proves its own
@@ -293,6 +293,23 @@ class AddedClassNotice(unittest.TestCase):
                   and not ln.startswith("timing:")]
         self.assertTrue(notice, "no line names the added class apart from the older one")
         self.assertTrue(any("tests/run_shard.py --map" in ln for ln in notice), notice)
+
+    def test_a_test_file_outside_utf8_and_the_windows_code_page_does_not_fail_the_shard(self):
+        """Intent: the notice is report-only, so reading a test file's text at a commit must
+        never fail the shard. Byte 0x9d is invalid UTF-8 and undefined in cp1252, so the git
+        output cannot be decoded by either locale default. A latin-1 coding cookie keeps the
+        file importable. The file is in the remote commit, whose classes the notice reads.
+        The shard exits 0 and still names the added class."""
+        (self.tests / "test_latin.py").write_bytes(
+            b"# -*- coding: latin-1 -*-\n# \x9d\nimport unittest\n\n\n"
+            b"class Latin(unittest.TestCase):\n    def test_it(self):\n        pass\n")
+        self.base = self.commit("a file outside utf-8 and cp1252, on the remote")
+        self.add_class("test_fresh.py", "Fresh")
+        self.commit("adds a class beside a file outside utf-8")
+        notice = [ln for ln in self.push_output()
+                  if "test_fresh.Fresh" in ln and "test_older.Older" not in ln
+                  and not ln.startswith("timing:")]
+        self.assertTrue(notice, "no line names the added class")
 
     def test_a_push_that_adds_no_class_prints_no_new_class_notice(self):
         """Intent: ai-toolbox#268 Done when 2 - a push that adds no class, with older unmapped
