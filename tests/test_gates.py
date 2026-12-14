@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-12-12
+# Last Updated: 2026-12-13
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -3569,14 +3569,37 @@ class TestsRangeByRef(GateCase):
         self.assertIn("skipped: every file in", result.stdout)
         self.assertFalse(self.range_out.exists(), "the suites ran for a rendered-only push")
 
-    def test_a_rendered_only_push_to_the_deploy_branch_is_still_skipped(self):
-        """Intent: the range ticket, Decided. This passes before any change: it guards the
-        boundary, so a rendered-only push to the deploy branch is skipped and the gate
-        reads no report there."""
+    def test_a_rendered_only_push_to_the_deploy_branch_runs_the_tests(self):
+        """Intent: the operator's ruling that a tree landing on the deploy branch is always
+        tested. A push of rendered output only to the deploy branch is not skipped: the
+        selected tests run."""
         _, first, second = self.rendered_after(None)
         result = self.run_ref(second, first, "refs/heads/main")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("skipped: every file in", result.stdout)
+        self.assertNotIn("skipped: every file", result.stdout)
+        self.assertTrue(self.range_out.exists(), "the suites did not run for a rendered-only push to the deploy branch")
+
+    def test_a_rendered_only_merge_commit_runs_the_tests_after_a_passing_push(self):
+        """Intent: the operator's ruling that a commit with more than one parent is always
+        tested. The remote tip has a passing report, and the pushed merge commit differs
+        from it by rendered output only, so a single-parent push would be skipped; the
+        merge commit's tests run."""
+        base = self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        self.git("checkout", "-q", "-b", "side")
+        self.write("AGENTS.md", STAMPED)
+        side = self.commit()
+        self.git("checkout", "-q", base)
+        self.write("plain.txt")
+        first = self.commit()
+        self.seed_report(first, {"tests": "pass"})
+        self.git("merge", "-q", "--no-ff", "-m", "merge", side)
+        merge = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.git("rev-list", "--parents", "-n", "1", merge).split(), [merge, first, side])
+        result = self.run_ref(merge, first, "refs/heads/feature")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("skipped: every file", result.stdout)
+        self.assertTrue(self.range_out.exists(), "the suites did not run for a rendered-only merge commit")
 
 
 class PrePushRemoteRef(PrePushCase):

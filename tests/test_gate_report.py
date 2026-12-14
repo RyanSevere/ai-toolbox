@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gate_report.py
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-11-18
+# Last Updated: 2026-12-13
 # Description: Covers the exit criteria of the gate report check plus the ways a
 #              report can be present and still worthless. Every case asserts
 #              that the answer is a refusal rather than a pass, because the
@@ -93,6 +93,21 @@ class GateList(unittest.TestCase):
         self.assertEqual(gr.DEFAULT_GATE_CONFIG_FILE, ".githooks/gate-config")
         action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
         self.assertEqual(action["inputs"]["gate-config"]["default"], gr.DEFAULT_GATE_CONFIG_FILE)
+
+    def test_the_no_report_path_runs_the_tests_gate_before_the_merge_cover_check(self):
+        """Intent: the operator's ruling that the report check itself runs the tests gate
+        on a merge commit with no report, and hands the verdict to the merge-cover check."""
+        action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
+        steps = action["runs"]["steps"]
+        runs = [i for i, s in enumerate(steps)
+                if "rerun.sh" in s.get("run", "") and s.get("env", {}).get("RERUN_GATES") == "tests"]
+        self.assertEqual(len(runs), 1, "one step runs rerun.sh with RERUN_GATES: tests")
+        self.assertIn("steps.fetch.outputs.found != 'yes'", steps[runs[0]].get("if", ""))
+        covers = [i for i, s in enumerate(steps) if "--merge-cover" in s.get("run", "")]
+        self.assertEqual(len(covers), 1)
+        self.assertLess(runs[0], covers[0])
+        call = steps[covers[0]]["run"].split("--merge-cover")[1].split("2>&1")[0]
+        self.assertIn("--rerun", call)
 
     def file(self, text: str) -> Path:
         handle = tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n")
@@ -689,6 +704,35 @@ class RerunVerdicts(unittest.TestCase):
         self.assertTrue(any("typecheck" in f and "no CI re-run verdict" in f for f in found))
 
 
+class MergeTested(unittest.TestCase):
+    """A merge commit with no report of its own needs a passing tests verdict for its own
+    tree, read from the re-run verdicts."""
+
+    def test_a_passing_tests_verdict_is_accepted(self):
+        """Intent: the operator's ruling that a merge commit needs a passing test run on
+        its own tree."""
+        self.assertEqual(gr.merge_tested({"tests": "pass"})[0], True)
+
+    def test_a_failing_tests_verdict_is_refused_and_says_it_failed(self):
+        """Intent: the operator's ruling that a run that fails refuses the commit."""
+        ok, why = gr.merge_tested({"tests": "fail"})
+        self.assertFalse(ok)
+        self.assertIn("failed", why)
+
+    def test_no_verdict_is_refused_and_says_there_is_none(self):
+        """Intent: the operator's ruling that a run that could not happen refuses the
+        commit, and a missing or unreadable verdict is never a pass."""
+        for verdicts in (None, {}, {"tests": "missing"}):
+            with self.subTest(verdicts=verdicts):
+                ok, why = gr.merge_tested(verdicts)
+                self.assertFalse(ok)
+                self.assertIn("no tests verdict", why)
+
+    def test_an_unknown_status_is_refused(self):
+        """Intent: the ticket's Edge cases, an unknown status string is refused."""
+        self.assertFalse(gr.merge_tested({"tests": "skipped"})[0])
+
+
 class RerunFiles(unittest.TestCase):
     def path(self, text: str) -> Path:
         folder = Path(tempfile.mkdtemp())
@@ -774,9 +818,9 @@ class RerunAgainstARealCore(unittest.TestCase):
         path.write_text("\n".join(body) + "\n", encoding="utf-8")
         return path
 
-    def rerun(self, sha: str, config: Path):
+    def rerun(self, sha: str, config: Path, **extra_env: str):
         env = {**_clean_env(), "SHA": sha, "BEFORE": self.before, "GATE_CONFIG": str(config),
-               "RUNNER_TEMP": str(self.temp), "CORE_URL_BASE": self.bases.as_uri()}
+               "RUNNER_TEMP": str(self.temp), "CORE_URL_BASE": self.bases.as_uri(), **extra_env}
         return subprocess.run(["sh", str(ACTION / "rerun.sh")], cwd=self.repo, env=env,
                               capture_output=True, text=True)
 
@@ -844,6 +888,23 @@ class RerunAgainstARealCore(unittest.TestCase):
     def test_a_listed_gate_the_core_does_not_have_fails_the_step(self):
         sha = self.push("nothing to see\n")
         ran = self.rerun(sha, self.config("report-rerun=no-such-gate"))
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("no-such-gate", ran.stdout + ran.stderr)
+
+    def test_a_gate_named_in_the_environment_runs_with_no_report_rerun_line(self):
+        """Intent: the operator's ruling that the report check runs a named gate itself on
+        the no-report path, so it needs no report-rerun= line in the profile."""
+        sha = self.push("nothing to see\n")
+        ran = self.rerun(sha, self.config(), RERUN_GATES="secret-scan")
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        verdicts = self.temp / "rerun.txt"
+        self.assertTrue(verdicts.exists(), ran.stdout + ran.stderr)
+        self.assertEqual(verdicts.read_text(encoding="utf-8").splitlines(), ["secret-scan pass"])
+
+    def test_a_gate_named_in_the_environment_that_the_core_lacks_fails_the_step(self):
+        """Intent: a run that could not happen refuses, as for a listed gate."""
+        sha = self.push("nothing to see\n")
+        ran = self.rerun(sha, self.config(), RERUN_GATES="no-such-gate")
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("no-such-gate", ran.stdout + ran.stderr)
 
