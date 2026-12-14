@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/actions/report-gate/gate_report.py
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-11-18
+# Last Updated: 2026-12-13
 # Description: Validates a pre-push gate report against the commit that was
 #              actually pushed. This is the checking half of the gate report
 #              and knows nothing about where the report came from - fetching it
@@ -12,7 +12,9 @@
 #              changing. Absence and malformity are failures, never passes. A
 #              skipped required gate is a finding unless the profile declared an
 #              exemption for it, as a report-skip= line in gate-config, on a ref
-#              that fully matches the line's pattern.
+#              that fully matches the line's pattern. A merge commit with no
+#              report is also refused unless the re-run verdicts show a passing
+#              tests run on its own tree.
 ################################################################################
 # ===========================================================================
 #
@@ -372,6 +374,20 @@ def merge_cover(
     return check(sha, 0)
 
 
+def merge_tested(verdicts: dict[str, str] | None) -> tuple[bool, str]:
+    """Decide whether a merge commit's own tree had a passing test run, from the re-run
+    verdicts (None when there are none). Only 'pass' is a pass: a failure, a missing or
+    unreadable verdict, and any other status all refuse."""
+    status = None if verdicts is None else verdicts.get("tests")
+    if status == PASS:
+        return True, "its own tree had a passing test run"
+    if status == "fail":
+        return False, "the tests failed on this commit's own tree"
+    if status is None or status == "missing":
+        return False, "no tests verdict for this commit's own tree, so it was not tested"
+    return False, f"the tests verdict for this commit's own tree is '{status}', not a pass"
+
+
 def _git(args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", *args],
@@ -441,7 +457,7 @@ def git_report_for(sha: str, cwd: Path | None = None) -> dict | None:
         return {}
 
 
-def run_merge_cover(sha: str, gates: Path, before: str = "") -> int:
+def run_merge_cover(sha: str, gates: Path, before: str = "", rerun: Path | None = None) -> int:
     try:
         required = load_required_gates(gates)
     except ReportError as exc:
@@ -468,7 +484,13 @@ def run_merge_cover(sha: str, gates: Path, before: str = "") -> int:
     if not covered:
         print(f"Merge cover refused: {why}", file=sys.stderr)
         return 1
-    print(f"Covered without a report of its own: {why}")
+    # Covered parents and a clean merge say nothing about the merged tree itself: it must
+    # have had its own passing test run.
+    tested, test_why = merge_tested(load_rerun_verdicts(rerun, ["tests"]))
+    if not tested:
+        print(f"Merge cover refused: {test_why}", file=sys.stderr)
+        return 1
+    print(f"Covered without a report of its own: {why}; {test_why}")
     return 0
 
 
@@ -501,13 +523,14 @@ def main() -> int:
     parser.add_argument(
         "--rerun",
         type=Path,
-        help="the verdicts rerun.sh wrote, one '<gate> pass|fail' line each; read only for "
-             "the gates gate-config lists as report-rerun=",
+        help="the verdicts rerun.sh wrote, one '<gate> pass|fail' line each; read for "
+             "the gates gate-config lists as report-rerun=, and for the tests verdict "
+             "--merge-cover requires",
     )
     args = parser.parse_args()
 
     if args.merge_cover:
-        return run_merge_cover(args.sha, args.gates, args.before)
+        return run_merge_cover(args.sha, args.gates, args.before, args.rerun)
     if args.report is None:
         parser.error("--report is required unless --merge-cover is given")
 
