@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/run_shard.py
 # Created by: Ryan Severe
 # Created: 2026-09-28
-# Last Updated: 2026-12-12
+# Last Updated: 2026-12-14
 # Description: Runs one shard of the test suite: every test class under tests/,
 #              assigned longest-first to the lightest shard by the times in
 #              shard_weights.json, and this process runs shard K. Each class
@@ -259,7 +259,10 @@ def classes_at(sha: str, top: Path, folder: Path) -> set[str] | None:
     import subprocess
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(("git", *args), cwd=top, capture_output=True, text=True, timeout=60)
+        # Decoded as UTF-8 with replacement, never the locale's code page: on Windows a byte
+        # that page does not define leaves stdout None and fails the shard on a notice.
+        return subprocess.run(("git", *args), cwd=top, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60)
 
     try:
         rel = folder.resolve().relative_to(top.resolve()).as_posix()
@@ -277,7 +280,7 @@ def classes_at(sha: str, top: Path, folder: Path) -> set[str] | None:
             found.update(f"{module}.{node.name}" for node in ast.walk(ast.parse(text.stdout))
                          if isinstance(node, ast.ClassDef))
         return found
-    except (OSError, ValueError, SyntaxError, subprocess.SubprocessError):
+    except (OSError, ValueError, SyntaxError, TypeError, subprocess.SubprocessError):
         return None
 
 
