@@ -4,9 +4,12 @@
 # Path: {PROJECT_ROOT}/actions/report-gate/rerun.sh
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-11-18
+# Last Updated: 2026-12-13
 # Description: Runs the gates a profile lists as report-rerun= in gate-config,
 #              from the core release it vendored, against the pushed commit.
+#              When RERUN_GATES is set and not empty, its whitespace-separated
+#              names are the gates to run instead of the report-rerun= lines;
+#              everything else, including the checks and refusals, is the same.
 #              The gate scripts are fetched at core-tag from core-source into a
 #              fresh directory under $RUNNER_TEMP and never taken from the
 #              pushed commit's own .githooks/gates/. Writes one '<gate> pass|fail'
@@ -69,10 +72,14 @@ if [ ! -f "$GATE_CONFIG" ]; then
   exit 1
 fi
 
-gates="$(config_values report-rerun | awk 'NF && !seen[$0]++')"
+# RERUN_GATES names the gates to run, in place of the report-rerun= lines.
+gates="$(printf '%s\n' "${RERUN_GATES:-}" | tr -s ' \t\r' '\n' | awk 'NF && !seen[$0]++')"
 if [ -z "$gates" ]; then
-  echo "No report-rerun= line in gate-config: no gate is run again."
-  exit 0
+  gates="$(config_values report-rerun | awk 'NF && !seen[$0]++')"
+  if [ -z "$gates" ]; then
+    echo "No report-rerun= line in gate-config: no gate is run again."
+    exit 0
+  fi
 fi
 
 source_repo="$(config_values core-source | head -n 1)"
