@@ -3,15 +3,13 @@
 # Path: {PROJECT_ROOT}/actions/report-gate/action.yml
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-12-13
+# Last Updated: 2026-12-14
 # Description: Fetches the pre-push gate report for a commit and validates it.
 #              Used by the report-gate workflow, and by any deploy that must
 #              not run on an ungated commit. Absence is failure: a skipped hook
 #              publishes no report, and a report bound to a different commit is
 #              treated exactly like a missing one. A skipped required gate is
-#              accepted only where the profile declared an exemption for it. A
-#              merge commit with no report is also tested: the tests gate is run
-#              on its own tree, and a merge without a passing run is refused.
+#              accepted only where the profile declared an exemption for it.
 ################################################################################
 # ===========================================================================
 #
@@ -96,18 +94,6 @@ runs:
         GATE_CONFIG: ${{ inputs.gate-config }}
       run: sh "$GITHUB_ACTION_PATH/rerun.sh"
 
-    # A commit with no report of its own is a merge made on the server. Its tree is run
-    # through the tests gate here, from the vendored core, with no BEFORE: the range is
-    # unknown, so every declared test runs. The check below refuses it without a pass.
-    - name: Run the tests gate on a commit that has no report
-      if: steps.fetch.outputs.found != 'yes'
-      shell: sh
-      env:
-        SHA: ${{ inputs.sha }}
-        GATE_CONFIG: ${{ inputs.gate-config }}
-        RERUN_GATES: tests
-      run: sh "$GITHUB_ACTION_PATH/rerun.sh"
-
     - name: Every required gate must be present, passing, and bound to this commit
       shell: bash
       env:
@@ -122,16 +108,15 @@ runs:
 
         if [ "$FOUND" != "yes" ]; then
           # A merge made in the web UI ran no hook and has no report. It is accepted
-          # only as a clean merge of two covered parents, and only when the tests gate
-          # run above passed on the merge commit's own tree. Output is held so a pass
-          # does not read as a refusal. History the branch held before this push is the
-          # base case: it was judged when it landed.
+          # only as a clean merge of two covered parents. Output is held so a pass does
+          # not read as a refusal. History the branch held before this push is the base
+          # case: it was judged when it landed. A test run on the merge commit's own tree
+          # waits until a profile can declare what its suite needs on a bare runner.
           if cover="$(python3 "$GITHUB_ACTION_PATH/gate_report.py" \
             --merge-cover \
             --sha "$SHA" \
             --before "$BEFORE" \
-            --gates "$GATES" \
-            --rerun "$RUNNER_TEMP/rerun.txt" 2>&1)"; then
+            --gates "$GATES" 2>&1)"; then
             echo "No gate report for $SHA."
             echo "$cover"
             exit 0
