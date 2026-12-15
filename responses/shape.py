@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/responses/shape.py
 # Created by: Ryan Severe
 # Created: 2026-10-09
-# Last Updated: 2026-11-27
+# Last Updated: 2026-12-15
 # Description: The tool-neutral half of the response checker.
 #              Parses a reply against the response shape, grades it, and walks
 #              back over finished turns to collect replies whose turn never ran
@@ -133,7 +133,7 @@ CAPS = {"cameupwhiledoingit": 3, "recommendednext": 4}  # decisions deliberately
 # The Stop hook sends a reply back only for a finding that starts with one of these: it can
 # change what the operator is asked or decides. Every other finding is report-only. A
 # profile changes the split by editing this tuple.
-SEND_BACK_PREFIXES = ("decisions:", "continuation:", "pickup:")
+SEND_BACK_PREFIXES = ("decisions:", "continuation:", "reset:", "pickup:")
 
 
 def sends_back(finding: str) -> bool:
@@ -559,6 +559,18 @@ def item_numbers(text: str) -> list[tuple[str, int]]:
     return found
 
 
+def reset_findings(text: str) -> list[str]:
+    """One finding for each item ID series in a reply whose lowest number is above 1.
+
+    The reply follows an operator message, so every series it uses restarts at 1. Only the
+    item IDs item_numbers reads are checked. Findings are sorted by prefix."""
+    lowest: dict[str, int] = {}
+    for prefix, number in item_numbers(text):
+        lowest[prefix] = min(lowest.get(prefix, number), number)
+    return [f"reset: {prefix}{number} follows an operator message - IDs restart at 1"
+            for prefix, number in sorted(lowest.items()) if number > 1]
+
+
 def continuation_findings(turns: list[Turn], index: int) -> list[str]:
     """Findings for a reply opened by a background event right after a finished reply.
 
@@ -567,12 +579,17 @@ def continuation_findings(turns: list[Turn], index: int) -> list[str]:
     must say so, and its IDs must carry on from the previous reply's counters. Any other
     turn, or a preceding turn with no reply text, has nothing to continue. A turn that
     holds operator input, a typed message or a question-card answer, is not checked
-    either: the operator spoke in between, so the reply restarts its counters.
+    either by that check: the operator spoke in between, so the reply restarts its counters.
+
+    A turn that opened on a typed operator message, or holds operator input inside a
+    background-event turn, gets the reset check instead: one 'reset:' finding for each ID
+    series whose lowest number is above 1, in prefix order.
     """
-    if index < 1 or index >= len(turns) or turns[index].kind != NOTIFICATION:
+    if index < 1 or index >= len(turns):
         return []
-    if turns[index].operator_input:
-        return []
+    turn = turns[index]
+    if turn.kind != NOTIFICATION or turn.operator_input:
+        return reset_findings(turn.text)
     before = turns[index - 1]
     if not before.text.strip():
         return []
