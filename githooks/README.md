@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/README.md
 # Created by: Ryan Severe
 # Created: 2026-10-19
-# Last Updated: 2026-11-16
+# Last Updated: 2026-12-14
 # Description: The gate wireframe - what a gate is, how the pre-push hook runs
 #              it, and how a profile declares and enables one. Names no
 #              toolchain and no hosting service.
@@ -127,6 +127,9 @@ with some enabled it prints one line per gate it runs.
   none that need Windows. With no `report-rerun=` line, the check is unchanged.
   Limit: a commit that edits its own gate-config or report-check job is not
   caught by this step. The drift check catches it, as both are rendered files.
+- A tracked repository that runs the leak gate writes its own list with
+  `gate-lists --repo <name>`, which also leaves that repository's own name off the
+  list, as the core's is. `<name>` must be a key under the profile's `tracked`.
 - Files a repository keeps by hand for its gates live in `config-dir`, the
   profile's `gate_config_dir`. Read them as `$(gate_config config-dir)/<file>`,
   never from a fixed folder.

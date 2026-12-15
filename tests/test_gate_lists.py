@@ -4,10 +4,10 @@
 # Path: {PROJECT_ROOT}/tests/test_gate_lists.py
 # Created by: Ryan Severe
 # Created: 2026-11-15
-# Last Updated: 2026-11-15
+# Last Updated: 2026-12-14
 # Description: Tests for gate_lists.py - the generator that builds the one-way
 #              gates' pattern files from a profile. Covers what each list holds,
-#              sorting and de-duplication, the refusals, that main prints counts
+#              sorting and de-duplication, the --repo option, the refusals, that main prints counts
 #              and never an entry, and that a generated file is valid input to
 #              the real gates.
 ################################################################################
@@ -269,6 +269,185 @@ class Main(unittest.TestCase):
         self.assertNotIn("secret-entry", out + err)
         self.assertFalse(self.leak.exists())
         self.assertFalse(self.names.exists())
+
+
+VENDORED_TEXT = ("source=example-owner/example-core\ntag=v1.2.3\nsha=" + "0" * 40
+                 + "\ncontent-hash=sha256:" + "0" * 64 + "\n")
+TRACKED = {"example-public": {"key": "pub", "reason": "r"}}
+
+
+class RepoOption(unittest.TestCase):
+    """gate_lists --repo NAME: a tracked repository's own name is left off the leak list."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.leak = self.dir / "leak.txt"
+        self.names = self.dir / "core-names.txt"
+        self.core = self.dir / "core"
+        self.core.mkdir()
+        self.write_profile(profile(personal=["example-core", "example-public", "alpha"],
+                                   tracked=TRACKED))
+
+    def write_profile(self, data: dict) -> None:
+        (self.dir / "profile.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    def vendor(self) -> None:
+        (self.core / "VENDORED").write_bytes(VENDORED_TEXT.encode("utf-8"))
+
+    def run_main(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--profile", str(self.dir), "--leak", str(self.leak),
+                "--core-names", str(self.names), *extra]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = gate_lists.main(argv, core=self.core)
+        return code, out.getvalue(), err.getvalue()
+
+    def written(self) -> list[str]:
+        return self.leak.read_text(encoding="utf-8").splitlines()
+
+    def assert_refused(self, args: tuple[str, ...], message: str) -> None:
+        code, out, err = self.run_main(*args)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(message, err)
+        self.assertFalse(self.leak.exists())
+        self.assertFalse(self.names.exists())
+
+    def test_the_default_run_is_unchanged(self):
+        """Intent: with no --repo the files and the printed line are exactly what they were."""
+        self.vendor()
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        manifest = yaml.safe_load((self.dir / "profile.yaml").read_text(encoding="utf-8"))
+        leak, names = gate_lists.build(manifest, "example-core")
+        self.assertEqual(self.leak.read_bytes(), "".join(f"{e}\n" for e in leak).encode())
+        self.assertEqual(self.names.read_bytes(), "".join(f"{e}\n" for e in names).encode())
+        self.assertIn("example-public", leak)
+        self.assertEqual(
+            out, f"[OK] wrote {len(leak)} leak pattern(s) to {self.leak} and {len(names)} "
+                 f"core name(s) to {self.names}, leaving out the core's own name "
+                 "(example-core)\n")
+
+    def test_the_default_run_without_a_core_prints_no_note(self):
+        """Intent: with no VENDORED record and no --repo the line ends after the paths."""
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.endswith(f"core name(s) to {self.names}\n"), out)
+
+    def test_repo_leaves_its_name_off_the_leak_list(self):
+        """Intent: --repo names a tracked repository and that name, and only that name
+        beside the core's, is left off the leak file; the core-names file is untouched."""
+        self.vendor()
+        before = gate_lists.build(yaml.safe_load(
+            (self.dir / "profile.yaml").read_text(encoding="utf-8")), "example-core")
+        code, out, err = self.run_main("--repo", "example-public")
+        self.assertEqual(code, 0, err)
+        written = self.written()
+        self.assertNotIn("example-public", written)
+        self.assertNotIn("example-core", written)
+        self.assertIn("alpha", written)
+        self.assertEqual(written, sorted(set(written)))
+        self.assertEqual(self.names.read_text(encoding="utf-8").splitlines(), before[1])
+
+    def test_the_note_when_the_core_and_the_repo_were_both_dropped(self):
+        """Intent: the core part is followed by the repo part."""
+        self.vendor()
+        code, out, err = self.run_main("--repo", "example-public")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.rstrip("\n").endswith(
+            ", leaving out the core's own name (example-core) and example-public's"), out)
+
+    def test_the_note_when_the_core_was_dropped_and_the_repo_was_not_listed(self):
+        """Intent: the core is still reported, and the repo is said to have been absent."""
+        self.write_profile(profile(personal=["example-core", "alpha"], tracked=TRACKED))
+        self.vendor()
+        code, out, err = self.run_main("--repo", "example-public")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.rstrip("\n").endswith(
+            ", leaving out the core's own name (example-core), --repo example-public: "
+            "its name was not on the list"), out)
+
+    def test_the_note_with_no_core_and_the_repo_dropped(self):
+        """Intent: with no VENDORED record there is no core part."""
+        code, out, err = self.run_main("--repo", "example-public")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.rstrip("\n").endswith(", leaving out example-public's own name"), out)
+        self.assertNotIn("core's own name", out)
+        self.assertIn("example-core", self.written())
+
+    def test_the_note_with_no_core_and_the_repo_not_listed(self):
+        """Intent: nothing was dropped, and the line says the name was not on the list."""
+        self.write_profile(profile(personal=["alpha"], tracked=TRACKED))
+        code, out, err = self.run_main("--repo", "example-public")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.rstrip("\n").endswith(
+            ", --repo example-public: its name was not on the list"), out)
+        self.assertNotIn("core's own name", out)
+
+    def test_the_match_ignores_case_and_the_value_is_printed_as_given(self):
+        """Intent: --repo may differ in case from the tracked key, and the name is left out
+        in every case form on the list; the note carries the value as given, trimmed."""
+        self.write_profile(profile(personal=["Example-Public", "EXAMPLE-PUBLIC", "alpha"],
+                                   tracked=TRACKED))
+        code, out, err = self.run_main("--repo", "  EXAMPLE-public ")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("example-public", [entry.lower() for entry in self.written()])
+        self.assertTrue(out.rstrip("\n").endswith(", leaving out EXAMPLE-public's own name"), out)
+
+    def test_an_empty_or_blank_repo_is_refused_and_writes_nothing(self):
+        """Intent: an empty value, or one that is only whitespace, exits 2."""
+        for value in ("", "   ", "\t"):
+            with self.subTest(value=value):
+                self.assert_refused(
+                    ("--repo", value),
+                    f"[ERROR] --repo {value.strip()} is not a tracked repository in this profile")
+
+    def test_the_core_as_repo_is_refused_and_writes_nothing(self):
+        """Intent: the core's own name is already left out, so naming it is refused."""
+        self.vendor()
+        for value in ("example-core", "Example-CORE"):
+            with self.subTest(value=value):
+                self.assert_refused(("--repo", value),
+                                    f"[ERROR] --repo {value} is the core; its name is already "
+                                    "left out")
+
+    def test_an_untracked_name_is_refused_and_writes_nothing(self):
+        """Intent: a name not under tracked exits 2."""
+        self.assert_refused(("--repo", "example-other"),
+                            "[ERROR] --repo example-other is not a tracked repository in "
+                            "this profile")
+
+    def test_the_core_name_is_untracked_when_there_is_no_core(self):
+        """Intent: with no VENDORED record there is no core, so the core's name is only
+        checked against tracked."""
+        self.assert_refused(("--repo", "example-core"),
+                            "[ERROR] --repo example-core is not a tracked repository in "
+                            "this profile")
+
+    def test_the_refusal_order_is_empty_then_core_then_untracked(self):
+        """Intent: the first refusal wins: an empty value over the core, and the core over
+        an untracked name (the core is not under tracked here)."""
+        self.vendor()
+        code, _, err = self.run_main("--repo", "")
+        self.assertEqual(code, 2)
+        self.assertNotIn("is the core", err)
+        code, _, err = self.run_main("--repo", "example-core")
+        self.assertEqual(code, 2)
+        self.assertIn("is the core", err)
+        self.assertNotIn("not a tracked", err)
+
+    def test_a_bad_profile_exits_1_before_any_repo_check(self):
+        """Intent: profile loading keeps its exit 1 even when --repo is bad."""
+        self.write_profile(profile(source=None, tracked=TRACKED))
+        for value in ("", "example-other"):
+            with self.subTest(value=value):
+                code, out, err = self.run_main("--repo", value)
+                self.assertEqual(code, 1, out + err)
+                self.assertFalse(self.leak.exists())
+        (self.dir / "profile.yaml").unlink()
+        code, out, err = self.run_main("--repo", "example-other")
+        self.assertEqual(code, 1, out + err)
 
 
 @unittest.skipIf(SH is None, "no POSIX shell available; not reporting a pass")

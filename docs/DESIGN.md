@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/docs/DESIGN.md
 # Created by: Ryan Severe
 # Created: 2026-11-19
-# Last Updated: 2026-11-19
+# Last Updated: 2026-12-14
 # Description: How the ai-toolbox core is put together - seeds and rendered
 #              output, the core and a profile, tiers, the example profile, the
 #              tools that manage a profile, and the one-way gates. Moved from
@@ -95,7 +95,7 @@ Run `python core/toolboxctl.py <subcommand>` inside the profile:
 | `update [vX.Y.Z]` | Replaces `core/` with the newest or a named release, previews the render, and keeps it only after you type yes. On a yes it commits `core/` as one change and renders the profile from it, leaving the rendered output uncommitted for review. Otherwise it restores `core/` from git and commits and renders nothing. |
 | `flags` | Changes gate flags through `consent.py`, after a typed yes. |
 | `setup` | Creates or updates the profile through `setup_profile.py`. |
-| `gate-lists --leak FILE --core-names FILE` | Writes the one-way gates' pattern files from `profile.yaml`. Writes the two files named; prints counts, never patterns. |
+| `gate-lists --leak FILE --core-names FILE [--repo NAME]` | Writes the one-way gates' pattern files from `profile.yaml`. Writes the two files named; prints counts, never patterns. |
 
 ## Tiers
 
