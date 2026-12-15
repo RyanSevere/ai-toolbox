@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/run_shard.py
 # Created by: Ryan Severe
 # Created: 2026-09-28
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-15
 # Description: Runs one shard of the test suite: every test class under tests/,
 #              assigned longest-first to the lightest shard by the times in
 #              shard_weights.json, and this process runs shard K. Each class
@@ -56,6 +56,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import statistics
 import sys
 import time
@@ -177,6 +178,7 @@ def main(argv: list[str]) -> int:
         folder = Path(argv[1])
         argv = argv[2:]
     root: Path | None = None
+    raw_root: Path | None = None
     if argv[:1] == ["--root"]:
         if len(argv) < 2:
             print(f"--root needs a folder.\n{USAGE}", file=sys.stderr)
@@ -186,6 +188,7 @@ def main(argv: list[str]) -> int:
             print(f"{checked}\n{USAGE}", file=sys.stderr)
             return 2
         root = checked
+        raw_root = Path(argv[1])
         argv = argv[2:]
     if folder is not None or root is not None:
         use(folder if folder is not None else TESTS, root)
@@ -217,9 +220,10 @@ def main(argv: list[str]) -> int:
         unmapped = [name for name in found if name not in depmap]
         top = select_tests.toplevel(select_tests.ROOT)
         where = PurePath(os.path.relpath(select_tests.ROOT, top)).as_posix() if top else "the root"
-        print(selected_line(len(chosen), len(found), changed, forced, unmapped, where))
+        command = map_command(Path(__file__).resolve(), top, folder, raw_root)
+        print(selected_line(len(chosen), len(found), changed, forced, unmapped, where, command))
         notice = added_notice(unmapped, os.environ.get("PUSH_LOCAL_SHA", ""),
-                              os.environ.get("PUSH_REMOTE_SHA", ""), top, TESTS)
+                              os.environ.get("PUSH_REMOTE_SHA", ""), top, TESTS, command)
         if notice:
             print(notice)
     mine = assign(sorted(chosen), total, load_weights())[index - 1]
@@ -284,8 +288,29 @@ def classes_at(sha: str, top: Path, folder: Path) -> set[str] | None:
         return None
 
 
+DEFAULT_MAP_COMMAND = "tests/run_shard.py --map"
+
+
+def map_command(runner: Path, top: Path | None, tests: Path | None = None,
+                root: Path | None = None) -> str:
+    """The command that rebuilds the map for this run: the runner's path relative to the
+    repository root (as given when it lies outside it), then --tests and --root when the run
+    was given them, then --map. Folders are shell-quoted. The paths are never touched on disk."""
+    try:
+        shown = runner.relative_to(top).as_posix() if top is not None else runner.as_posix()
+    except ValueError:
+        shown = runner.as_posix()
+    parts = [shown]
+    if tests is not None:
+        parts += ["--tests", shlex.quote(PurePath(tests).as_posix())]
+    if root is not None:
+        parts += ["--root", shlex.quote(PurePath(root).as_posix())]
+    parts.append("--map")
+    return " ".join(parts)
+
+
 def added_notice(unmapped: list[str], local: str, remote: str, top: Path | None,
-                 folder: Path) -> str | None:
+                 folder: Path, map_command: str = DEFAULT_MAP_COMMAND) -> str | None:
     """The 'new-classes:' line for the classes this push added outside the map, as against
     those already unmapped before it. None when there is nothing to say: no push, no unmapped
     class, or no added one. A range that cannot be compared says so rather than naming none."""
@@ -294,18 +319,18 @@ def added_notice(unmapped: list[str], local: str, remote: str, top: Path | None,
     before = classes_at(remote, top, folder) if top and remote.strip("0") else None
     if before is None:
         return ("new-classes: the classes this push added outside the map could not be "
-                "determined, no usable remote commit to compare with; run tests/run_shard.py --map")
+                f"determined, no usable remote commit to compare with; run {map_command}")
     added = sorted(name for name in unmapped if name not in before)
     if not added:
         return None
     shown = ", ".join(added[:10]) + (f" and {len(added) - 10} more" if len(added) > 10 else "")
     return (f"new-classes: this push added {len(added)} class(es) outside the map: {shown}; "
-            "refresh it with tests/run_shard.py --map")
+            f"refresh it with {map_command}")
 
 
 def selected_line(chosen: int, total: int, changed: set[str] | None,
                   forced: list[str] | None = None, unmapped: list[str] | None = None,
-                  root: str = ".") -> str:
+                  root: str = ".", map_command: str = DEFAULT_MAP_COMMAND) -> str:
     """The selector's decision, for the gate report: how many ran, on what basis, and which
     classes ran only because the map has never seen them - a stale map shows here. A change
     outside the root, named by its repository-relative folder, runs everything."""
@@ -323,7 +348,7 @@ def selected_line(chosen: int, total: int, changed: set[str] | None,
         names = sorted(unmapped)
         shown = ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
         line += (f"; {len(names)} not in the map, run on every push until "
-                 f"tests/run_shard.py --map: {shown}")
+                 f"{map_command}: {shown}")
     return line
 
 

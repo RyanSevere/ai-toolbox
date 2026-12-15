@@ -292,7 +292,13 @@ class AddedClassNotice(unittest.TestCase):
                   if "test_fresh.Fresh" in ln and "test_older.Older" not in ln
                   and not ln.startswith("timing:")]
         self.assertTrue(notice, "no line names the added class apart from the older one")
-        self.assertTrue(any("tests/run_shard.py --map" in ln for ln in notice), notice)
+        import shlex
+
+        # The refresh command is the run's own: the runner, the --tests folder it was given,
+        # then --map, so it rebuilds this suite's map when run as printed.
+        tail = f"run_shard.py --tests {shlex.quote(self.tests.as_posix())} --map"
+        self.assertTrue(any("refresh it with" in ln and ln.rstrip().endswith(tail)
+                            for ln in notice), notice)
 
     def test_a_test_file_outside_utf8_and_the_windows_code_page_does_not_fail_the_shard(self):
         """Intent: the notice is report-only, so reading a test file's text at a commit must
