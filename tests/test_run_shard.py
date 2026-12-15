@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_run_shard.py
 # Created by: Ryan Severe
 # Created: 2026-09-28
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-15
 # Description: Proves the sharded suite runs every test class exactly once: the
 #              shards partition the classes. A class no shard runs would look
 #              like coverage and run nowhere. Each profile proves its own
@@ -320,6 +320,65 @@ class AddedClassNotice(unittest.TestCase):
         self.commit("adds no class")
         lines = [ln for ln in self.push_output() if not ln.startswith(("selected:", "timing:"))]
         self.assertFalse([ln for ln in lines if "--map" in ln or "test_older" in ln], lines)
+
+
+class MapCommand(unittest.TestCase):
+    """The hint to rebuild the map is the command for the run that printed it, so it works
+    where the runner is rendered elsewhere and pointed at a suite with --tests and --root.
+    Assumed signatures: run_shard.map_command(runner, top, tests, root) -> str, and a
+    keyword map_command (a string, default "tests/run_shard.py --map") on selected_line and
+    added_notice. The paths are never touched on disk."""
+
+    TOP = Path("/repo")
+    RUNNER = TOP / "hooks" / "lib" / "run_shard.py"
+    CMD = "hooks/lib/run_shard.py --tests suite/tests --root suite --map"
+
+    def test_the_command_names_the_runner_and_the_values_the_run_used(self):
+        """Intent: Done when 1 and Edge cases - the command is the runner's path relative to
+        the repository root, the --tests and --root values, then --map; with neither flag it
+        is the core's own; --tests without --root prints --tests only; a folder name with a
+        space is quoted; a runner outside the root keeps its path as given, never empty."""
+        top, tests = self.TOP, Path("suite") / "tests"
+        cases = [
+            ("both", self.RUNNER, top, tests, Path("suite"), self.CMD),
+            ("neither", top / "tests" / "run_shard.py", top, None, None,
+             "tests/run_shard.py --map"),
+            ("tests only", self.RUNNER, top, tests, None,
+             "hooks/lib/run_shard.py --tests suite/tests --map"),
+            ("space", self.RUNNER, top, Path("my suite") / "tests", Path("my suite"),
+             "hooks/lib/run_shard.py --tests 'my suite/tests' --root 'my suite' --map"),
+            ("runner outside the root", Path("/elsewhere/run_shard.py"), top, None, None,
+             Path("/elsewhere/run_shard.py").as_posix() + " --map"),
+            ("no repository root", Path("hooks/run_shard.py"), None, None, None,
+             "hooks/run_shard.py --map"),
+        ]
+        for label, runner, root_dir, tests_dir, root, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(run_shard.map_command(runner, root_dir, tests_dir, root), expected)
+
+    def test_the_selected_line_hint_names_the_command_it_is_given(self):
+        """Intent: Done when 1 - the selected line's hint names the run's own command, not
+        the core's literal path."""
+        line = run_shard.selected_line(7, 116, {"a", "b"}, unmapped=["m.New"],
+                                       map_command=self.CMD)
+        self.assertEqual(line, "selected: 7 of 116 class(es) - 2 changed file(s); 1 not in the "
+                               f"map, run on every push until {self.CMD}: m.New")
+
+    def test_both_new_class_lines_name_that_same_command(self):
+        """Intent: Done when 2 - the 'cannot compare' line and the 'refresh it with' line
+        name the same command as the selected line."""
+        from unittest import mock
+
+        cannot = run_shard.added_notice(["m.New"], "abc", "", None, Path("suite/tests"),
+                                        map_command=self.CMD)
+        with mock.patch.object(run_shard, "classes_at", return_value={"m.Old"}):
+            refresh = run_shard.added_notice(["m.New"], "abc", "def", self.TOP,
+                                             Path("suite/tests"), map_command=self.CMD)
+        for label, notice in (("cannot compare", cannot), ("refresh", refresh)):
+            with self.subTest(line=label):
+                self.assertIsNotNone(notice)
+                self.assertTrue(notice.endswith(self.CMD), notice)
+                self.assertNotIn(" tests/run_shard.py --map", notice)
 
 
 class ProfileModuleShadowing(unittest.TestCase):
