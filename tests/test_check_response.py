@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_check_response.py
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-11-26
+# Last Updated: 2026-12-15
 # Description: Transcript fixtures for responses/check_response.py, its shared
 #              shape core and its per-tool adapters. Every case here was
 #              found by using the script and verified by hand first; the tests
@@ -2218,6 +2218,131 @@ class ContinuationReplies(TranscriptCase):
         self.assertEqual(err.getvalue(), "")
 
 
+class ResetAfterOperatorMessage(TranscriptCase):
+    """A reply whose turn opened on operator input restarts every ID series at 1."""
+
+    RESTARTED = CONDENSED_CLEAN
+    DRIFTED = CONDENSED_CLEAN.replace("DC1", "DC2")
+    # Three DC items, out of order, whose lowest is DC1.
+    UNORDERED = CONDENSED_CLEAN.replace(
+        "- DC1 Pick the next ticket",
+        "- DC1 Pick the next ticket\n- DC3 Pick the one after\n- DC2 Pick the one between", 1)
+
+    def after_typed_message(self, current: str) -> list[str]:
+        """Findings for the reply to a typed operator message (call it the second turn)."""
+        turns = claude.turns(self.transcript(
+            k_user("one"), k_final(CONDENSED_CLEAN), k_user("two"), k_final(current),
+            k_user("three")))
+        return shape.continuation_findings(turns, 1)
+
+    def test_a_dc_series_starting_at_2_after_a_typed_message_is_flagged(self):
+        """Intent: ticket Decided and Done when 1 - a reply to a typed operator message whose
+        lowest DC is DC2 gets a reset: finding that names DC2."""
+        found = self.after_typed_message(self.DRIFTED)
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("reset:"), found)
+        self.assertEqual(found[0],
+                         "reset: DC2 follows an operator message - IDs restart at 1")
+
+    def test_a_dc_series_starting_at_1_after_a_typed_message_is_clean(self):
+        """Characterisation: ticket Edge cases (boundary values) - a series that starts at 1
+        produces no reset: finding. Passes before the change; guards a false positive."""
+        self.assertEqual(self.after_typed_message(self.RESTARTED), [])
+
+    def test_a_series_out_of_order_whose_lowest_is_1_passes(self):
+        """Characterisation: ticket Edge cases (duplicates and ordering) - DC1, DC3 and DC2
+        passes, because the lowest is 1. Passes before the change; guards a false positive."""
+        self.assertEqual(
+            sorted(n for p, n in shape.item_numbers(self.UNORDERED) if p == "DC"), [1, 2, 3])
+        self.assertEqual(self.after_typed_message(self.UNORDERED), [])
+
+    def test_a_reply_with_no_ids_after_a_typed_message_has_no_finding(self):
+        """Characterisation: ticket Edge cases (empty or missing) - a reply with no IDs after
+        an operator message produces no finding. Passes before the change; guards it."""
+        self.assertEqual(shape.item_numbers("Mode: Planning\n\nNothing to decide.\n"), [])
+        self.assertEqual(self.after_typed_message("Mode: Planning\n\nNothing to decide.\n"), [])
+
+    def test_only_the_series_that_starts_above_1_is_flagged(self):
+        """Intent: ticket Edge cases (duplicates and ordering) - with series DC1 and R3, only
+        R3 is flagged."""
+        found = self.after_typed_message(CONDENSED_CLEAN.replace("R1", "R3"))
+        self.assertEqual(found, ["reset: R3 follows an operator message - IDs restart at 1"])
+
+    def test_every_series_that_starts_above_1_is_named(self):
+        """Intent: ticket Decided - the finding names the lowest number of each series that
+        does not start at 1, for every prefix item_numbers reads."""
+        text = CONDENSED_CLEAN.replace("DC1", "DC4").replace("R1", "R3")
+        found = self.after_typed_message(text)
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(any("DC4" in f for f in found), found)
+        self.assertTrue(any("R3" in f for f in found), found)
+
+    def test_an_id_in_prose_is_not_checked(self):
+        """Characterisation: ticket Decided - an ID mentioned in prose ('DC9 is done') is not
+        an item, so it is not checked. Passes before the change; guards the new check."""
+        text = CONDENSED_CLEAN.replace("The live state matches",
+                                       "DC9 is done, and the live state matches", 1)
+        self.assertEqual(self.after_typed_message(text), [])
+
+    def test_a_typed_message_inside_a_hand_back_turn_is_flagged_too(self):
+        """Intent: ticket Decided - a turn that opened on a typed message or holds one is
+        an operator-input turn. Origin kind "human" is the typed-message kind."""
+        turns = claude.turns(self.transcript(
+            k_user("one"), k_final(CONDENSED_CLEAN), k_peer("a report"),
+            k_attachment("queued_command", origin="human"),
+            k_final(self.DRIFTED), k_user("three")))
+        found = shape.continuation_findings(turns, 1)
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("reset:"), found)
+        self.assertIn("DC2", found[0])
+
+    def test_a_question_card_answer_inside_a_hand_back_turn_is_flagged_too(self):
+        """Intent: ticket Decided - a question-card answer counts as operator input, so the
+        reply that follows restarts at 1."""
+        ask = k_block({"type": "tool_use", "id": "q-1", "name": "AskUserQuestion",
+                       "input": {"questions": [{"question": "Which one?"}]}}, "tool_use")
+        answer = json.dumps({
+            "type": "user", "uuid": "q-r1", "isSidechain": False,
+            "toolUseResult": {"questions": [{"question": "Which one?"}],
+                              "answers": {"Which one?": "first"}},
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "q-1", "content": "first"}]}})
+        turns = claude.turns(self.transcript(
+            k_user("one"), k_final(CONDENSED_CLEAN), k_peer("a report"), ask, answer,
+            k_final(self.DRIFTED), k_user("three")))
+        found = shape.continuation_findings(turns, 1)
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("reset:"), found)
+
+    def test_a_hand_back_turn_with_no_operator_input_gets_no_reset_finding(self):
+        """Characterisation: ticket Done when 3 - continuation replies keep today's check
+        unchanged, and carry on from the previous counters, so a DC3 after DC1 is not a
+        reset. Passes before the change; guards it."""
+        previous = CONDENSED_CLEAN
+        current = ContinuationReplies.CONTINUED.replace("DC2", "DC3")
+        turns = claude.turns(self.transcript(
+            k_user("one"), k_final(previous), k_peer("a report"), k_final(current),
+            k_user("three")))
+        self.assertEqual(shape.continuation_findings(turns, 1), [])
+
+    def test_reset_is_a_send_back_prefix(self):
+        """Intent: ticket Decided - reset: joins SEND_BACK_PREFIXES, like continuation:."""
+        self.assertIn("reset:", shape.SEND_BACK_PREFIXES)
+        self.assertTrue(shape.sends_back(
+            "reset: DC2 follows an operator message - IDs restart at 1"))
+        self.assertFalse(shape.sends_back("summary mentions reset: here"))
+
+    def test_the_look_back_path_passes_the_reset_finding_through(self):
+        """Intent: ticket Touches - continuation_for passes the reset findings through on the
+        --previous path."""
+        turns = claude.turns(self.transcript(
+            k_user("one"), k_final(CONDENSED_CLEAN), k_user("two"), k_final(self.DRIFTED),
+            k_user("three")))
+        found = cr.continuation_for(claude, turns, 0)
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("reset:"), found)
+
+
 class ClaudeCodeMain(TranscriptCase):
     """The entry point end to end on a Claude Code transcript."""
 
@@ -2693,6 +2818,43 @@ class StopHookContinuation(TranscriptCase):
         change, and guards it."""
         path = self.transcript(k_user("one"), k_final(self.PREVIOUS), k_user("two"))
         code, out, err = self.run_stop(CONDENSED_CLEAN, path)
+        self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_a_reply_after_an_operator_message_that_starts_at_dc2_sends_back(self):
+        """Intent: ticket Done when 2 - the Stop hook sends back a reply to an operator
+        message whose DC series starts above 1, with the reset: finding, exit 2."""
+        path = self.transcript(k_user("one"), k_final(CONDENSED_CLEAN), k_user("two"))
+        code, out, err = self.run_stop(CONDENSED_CLEAN.replace("DC1", "DC2"), path)
+        self.assertEqual(code, 2, err)
+        self.assertIn("  - reset: DC2 follows an operator message - IDs restart at 1", err)
+        self.assertEqual(out, "")
+
+    def test_the_reset_finding_is_the_same_when_the_transcript_holds_the_final_text(self):
+        """Intent: ticket Done when 2 - the reply is never compared with itself, so a
+        transcript that already holds the final text gives the same result."""
+        reply = CONDENSED_CLEAN.replace("DC1", "DC2")
+        without = self.run_stop(reply, self.transcript(
+            k_user("one"), k_final(CONDENSED_CLEAN), k_user("two")))
+        holding = self.run_stop(reply, self.transcript(
+            k_user("one"), k_final(CONDENSED_CLEAN), k_user("two"), k_final(reply)))
+        self.assertEqual(holding, without)
+        self.assertEqual(holding[0], 2, holding[2])
+        self.assertIn("  - reset: DC2", holding[2])
+
+    def test_stop_hook_active_still_exits_0_and_reports_the_reset_finding(self):
+        """Intent: ticket Decided - reset: is a send-back finding like continuation:, so with
+        stop_hook_active set the exit is 0 and the finding is still printed."""
+        path = self.transcript(k_user("one"), k_final(CONDENSED_CLEAN), k_user("two"))
+        code, _, err = self.run_stop(CONDENSED_CLEAN.replace("DC1", "DC2"), path,
+                                     stop_hook_active=True)
+        self.assertEqual(code, 0, err)
+        self.assertIn("  - reset: DC2", err)
+
+    def test_an_unreadable_transcript_gives_no_reset_finding(self):
+        """Characterisation: ticket Edge cases (failed dependency) - a transcript that cannot
+        be read is not checked, as today, and never blocks. Passes before the change."""
+        code, out, err = self.run_stop(CONDENSED_CLEAN.replace("DC1", "DC2"),
+                                       self.transcript("not json"))
         self.assertEqual((code, out, err), (0, "", ""))
 
     def test_a_transcript_holding_the_final_text_gives_the_same_result(self):
