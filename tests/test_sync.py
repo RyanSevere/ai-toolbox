@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_sync.py
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-12-12
+# Last Updated: 2026-12-16
 # Description: Tests for sync.py - the renderer that decides what every AI
 #              session in the estate reads. Covers build_plan over every real
 #              manifest target, exclude validation, the hand-owned guard, stamp
@@ -49,6 +49,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib.util
 import inspect
@@ -3373,6 +3374,87 @@ class GateReportRerun(unittest.TestCase):
         self.assertIn("rerun", str(caught.exception))
 
 
+class PushTimeoutManifest(unittest.TestCase):
+    """`push_timeout` on a target: a positive whole number of seconds, or absent."""
+
+    def loaded(self, value: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "profile.yaml").write_text(
+                "source: {repo: s}\ntargets:\n  alpha:\n    push_timeout: " + value + "\n",
+                encoding="utf-8")
+            return sync.load_profile(Path(tmp))
+
+    def test_a_positive_whole_number_loads(self):
+        """Characterisation: records that the key is read today, as an unchecked target
+        setting, so the refusals below are the only change to loading."""
+        self.assertEqual(self.loaded("3600")["targets"]["alpha"]["push_timeout"], 3600)
+
+    def test_a_push_timeout_that_is_not_a_positive_whole_number_is_refused_naming_the_target(self):
+        """Intent: the rollout ticket's Done when, fourth item, and its Edge cases - zero, a
+        negative number, a string and a float are refused when the manifest is read, naming
+        the target. `true` is refused too: a bool is not a count of seconds."""
+        for value in ("0", "-5", "'3600'", "3600.5", "true"):
+            with self.subTest(value=value):
+                with self.assertRaises(sync.SyncError) as caught:
+                    self.loaded(value)
+                message = str(caught.exception)
+                self.assertIn("alpha", message)
+                self.assertIn("push_timeout", message)
+
+
+class PushPhaseTimeout(unittest.TestCase):
+    """The push phase of `--rollout --push` gives each target's push its own timeout.
+
+    Runs `sync.rollout` in process with every neighbour stubbed, and `push_target` replaced
+    by a recorder, so no repository, process or wait is involved."""
+
+    def pushed_with(self, targets: dict) -> dict[str, float]:
+        seen: dict[str, float] = {}
+
+        def fake_push(repo: Path, timeout: float = sync.PUSH_TIMEOUT) -> str:
+            seen[repo.name] = timeout
+            return "pushed"
+
+        manifest = {"source": {"repo": "src"}, "targets": targets}
+        args = argparse.Namespace(rollout="x", target=None, self_only=False, write=False,
+                                  check=False, no_fetch=False, parallel=None, push=True,
+                                  break_lock=False, ff_behind=False, profile=None,
+                                  root=Path("roots"))
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            patch = lambda name, **kw: stack.enter_context(  # noqa: E731
+                mock.patch.object(sync, name, **kw))
+            patch("resolve_profile", return_value=Path(tmp))
+            patch("source_sha", return_value="a" * 40)
+            patch("run", return_value="0")
+            patch("build_plan", return_value={})
+            patch("profile_module")
+            patch("rollout_parallel", return_value=2)
+            patch("read_lock", return_value=None)
+            patch("write_lock")
+            patch("heartbeat")
+            patch("rollout_target", return_value="committed abc1234 (1 file(s))")
+            patch("dispatch_drift")
+            patch("push_target", side_effect=fake_push)
+            stack.enter_context(mock.patch.object(sync.shutil, "which", return_value="shellcheck"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = sync.rollout(args, manifest, {})
+            self.assertEqual(code, 0, out.getvalue())
+        return seen
+
+    def test_a_target_without_push_timeout_pushes_with_the_default(self):
+        """Characterisation: today every push gets PUSH_TIMEOUT, and a target that sets
+        nothing must keep getting it."""
+        self.assertEqual(self.pushed_with({"alpha": {}, "bravo": None}),
+                         {"alpha": sync.PUSH_TIMEOUT, "bravo": sync.PUSH_TIMEOUT})
+
+    def test_a_target_s_push_timeout_is_used_for_its_push_only(self):
+        """Intent: the rollout ticket's Done when, third item - a target's `push_timeout`
+        is the timeout of its push, and a neighbour without one keeps PUSH_TIMEOUT."""
+        self.assertEqual(self.pushed_with({"alpha": {"push_timeout": 3600}, "bravo": {}}),
+                         {"alpha": 3600, "bravo": sync.PUSH_TIMEOUT})
+
+
 FIXTURE_TARGETS = {
     "alpha": {},
     "bravo": {},
@@ -4720,6 +4802,101 @@ class Rollout(unittest.TestCase):
         self.assertNotEqual(self.head("bravo"), self.initial["bravo"], "one refusal stopped the rest")
         self.assertEqual(self.summary(out), "ROLLOUT COMPLETE: 2 ok, 1 failed", out + err)
 
+    def assert_rolled_out_leaving(self, result: subprocess.CompletedProcess, name: str,
+                                  rel: str) -> None:
+        """alpha-style check: the target committed, `rel` is not in the commit, and `rel`
+        is still on disk and still untracked."""
+        output = result.stdout + result.stderr
+        self.assertEqual(self.summary(result.stdout), "ROLLOUT COMPLETE: 3 ok, 0 failed", output)
+        self.assertNotEqual(self.head(name), self.initial[name], f"{name} was not committed")
+        repo = self.root / name
+        committed = git("show", "--name-only", "--format=", "HEAD", cwd=repo).splitlines()
+        self.assertTrue(committed, "the rollout commit is empty")
+        self.assertNotIn(rel, committed, "the untracked file went into the rollout's commit")
+        self.assertTrue((repo / rel).is_file(), "the untracked file was removed")
+        self.assertEqual(git("status", "--porcelain", "-uall", cwd=repo), f"?? {rel}")
+
+    def test_an_untracked_file_off_the_render_plan_does_not_block_a_target(self):
+        """Intent: the rollout ticket's Done when, first item - a target whose only change
+        is an untracked file outside the render plan rolls out, and the file is neither
+        committed nor left changed."""
+        (self.root / "alpha" / "session-note.txt").write_text("mine\n", encoding="utf-8",
+                                                              newline="\n")
+
+        result = self.rollout("x")
+
+        self.assert_rolled_out_leaving(result, "alpha", "session-note.txt")
+
+    def test_an_untracked_file_beside_a_rendered_path_does_not_block_a_target(self):
+        """Intent: the rollout ticket's Edge cases, boundary values - an untracked file in
+        the same folder as a rendered path, but not on one, is allowed."""
+        folder = self.root / "alpha" / ".github" / "rules"
+        folder.mkdir(parents=True)
+        (folder / "local-notes.md").write_text("mine\n", encoding="utf-8", newline="\n")
+
+        result = self.rollout("x")
+
+        self.assert_rolled_out_leaving(result, "alpha", ".github/rules/local-notes.md")
+
+    def test_an_untracked_file_on_a_rendered_path_refuses_the_target_naming_it(self):
+        """Intent: the rollout ticket's Done when, second item - an untracked file on
+        exactly a path the rollout would write is refused, and the refusal names the file.
+        The folder is new, so a status without -uall would only say `.github/`."""
+        folder = self.root / "alpha" / ".github" / "rules"
+        folder.mkdir(parents=True)
+        (folder / "personal.md").write_text("mine\n", encoding="utf-8", newline="\n")
+        before = self.state("alpha")
+
+        result = self.rollout("x")
+
+        self.assert_alpha_refused(result, before, ".github/rules/personal.md")
+        # Other targets' render lines name that path too, so the refusal line itself is read.
+        refusal = [line for line in result.stdout.splitlines() if line.startswith("alpha: FAILED")]
+        self.assertEqual(len(refusal), 1, result.stdout)
+        self.assertIn(".github/rules/personal.md", refusal[0])
+        self.assertEqual((folder / "personal.md").read_text(encoding="utf-8"), "mine\n")
+
+    def test_a_tracked_change_still_refuses_with_or_without_untracked_files(self):
+        """Characterisation: the rollout ticket's Edge cases - a tracked change, staged or
+        unstaged, still refuses as today, and untracked files beside it change nothing.
+        alpha: staged. bravo: unstaged, plus an untracked file. charlie: staged, plus an
+        untracked file."""
+        for name, staged, untracked in (("alpha", True, False), ("bravo", False, True),
+                                        ("charlie", True, True)):
+            repo = self.root / name
+            (repo / "README.md").write_text(f"{name}\nlocal edit\n", encoding="utf-8",
+                                            newline="\n")
+            if staged:
+                git("add", "README.md", cwd=repo)
+            if untracked:
+                (repo / "session-note.txt").write_text("mine\n", encoding="utf-8", newline="\n")
+        before = {name: self.state(name) for name in LIVE}
+
+        result = self.rollout("x")
+
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertEqual(self.summary(result.stdout), "ROLLOUT COMPLETE: 0 ok, 3 failed", output)
+        self.assertIn("dirty", output)
+        self.assertEqual({name: self.state(name) for name in LIVE}, before,
+                         "a refused target was rendered into or committed")
+
+    def test_a_target_whose_git_status_fails_is_refused_not_treated_as_clean(self):
+        """Characterisation: the rollout ticket's Edge cases, failed lookup - a target whose
+        `git status` fails (its index is unreadable) is refused today and must stay refused."""
+        alpha = self.root / "alpha"
+        (alpha / ".git" / "index").write_bytes(b"not an index")
+
+        result = self.rollout("x")
+
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertEqual(self.summary(result.stdout), "ROLLOUT COMPLETE: 2 ok, 1 failed", output)
+        self.assertTrue(any(line.startswith("alpha: FAILED") for line in result.stdout.splitlines()),
+                        output)
+        self.assertEqual(self.head("alpha"), self.initial["alpha"])
+        self.assertFalse((alpha / "AGENTS.md").exists(), "a target with no readable status was rendered")
+
     def test_rollout_does_not_push_by_default(self):
         """Intent: commit by default, push only with --push."""
         before = {name: self.remote_refs(name) for name in LIVE}
@@ -4941,10 +5118,11 @@ class Rollout(unittest.TestCase):
 
     def test_ff_behind_never_pulls_a_dirty_target(self):
         """Intent: the fast-forward ticket, Done when 4. With --ff-behind a dirty
-        target that is also behind is refused as dirty, and its HEAD does not move."""
+        target that is also behind is refused as dirty, and its HEAD does not move.
+        The dirt is a tracked edit: an untracked file off the render plan is not dirt."""
         self.leave_behind("alpha", "remote.txt")
         alpha = self.root / "alpha"
-        (alpha / "scribble.txt").write_text("uncommitted\n", encoding="utf-8", newline="\n")
+        (alpha / "README.md").write_text("alpha\nuncommitted\n", encoding="utf-8", newline="\n")
         before = self.state("alpha")
 
         result = self.rollout("x", "--ff-behind")

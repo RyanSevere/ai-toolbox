@@ -134,7 +134,10 @@ It refuses the whole run, before any target is touched, if:
 It skips a target, reports it as failed, and continues with the next one, if
 that target:
 
-- is dirty,
+- is dirty: a tracked file is changed, staged or not, or an untracked file sits on a path the
+  rollout writes (the refusal names each such file). Other untracked files are left alone:
+  they are never staged or committed, and stay untracked. A file that appears during the
+  render, off the plan, is not exempt (see the changed-path refusal below),
 - is not on its manifest `branch` (default `main`),
 - has no upstream, or its fetch fails, so whether it is current cannot be checked,
 - is behind its upstream. Run `git pull --ff-only` there first, or re-run with
@@ -166,6 +169,11 @@ from a read-only look at the cores and memory, allowing 4 cores and 8 GiB per
 push - a provisional budget. Where those cannot be read, it uses
 `rollout.parallel_default` from `profile.yaml`, which is 3. Set the git config
 by hand to override it, or unset it to probe again.
+
+**Push timeout.** Each push waits up to 30 minutes by default. A target whose gates run
+longer sets `push_timeout:` in its manifest entry, a whole number of seconds above 0, and
+only that target's push uses it. A zero, negative, fractional, string or boolean value is
+refused when the manifest is read, naming the target.
 
 **Checking a machine's capacity.** Run `python core/sync.py --profile . --probe-capacity`. It
 prints the cores, the memory, what the probe would choose, and what is stored,
