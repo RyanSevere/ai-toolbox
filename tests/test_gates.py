@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-12-13
+# Last Updated: 2026-12-15
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -3759,8 +3759,10 @@ class TestsAddedClassNotice(GateCase):
         result = self.run_gate(head, self.base)
         self.assertEqual(result.returncode, 0, result.stdout)
         # The existing 'selected:' line already lists every unmapped class; it is not the notice.
+        # The refresh command is the run's own: the runner, its --tests folder, then --map.
         notice = [ln for ln in result.stdout.splitlines()
-                  if "test_fresh.Fresh" in ln and "tests/run_shard.py --map" in ln
+                  if "test_fresh.Fresh" in ln and "refresh it with" in ln
+                  and ln.rstrip().endswith("run_shard.py --tests tests --map")
                   and "not in the map" not in ln]
         self.assertTrue(notice, result.stdout)
         self.assertIn("declared test command(s) passed", result.stdout)
