@@ -169,9 +169,9 @@ and names this skill on its role-skill line.
 
 A parked session is always archived. An open one is sent every mode change and FYI,
 and each one opens a turn that re-reads its whole context, so the updates burn usage
-for no impact. The session hands over its trigger conditions and then archives; the
-orchestrator, or a scheduled task watching for the trigger it is parked on, un-archives
-it when that trigger fires.
+for no impact. The session hands over its trigger conditions and then archives; a live
+session, the orchestrator or a live watcher, un-archives it when that trigger fires. A
+scheduled task may watch for the trigger, but it only notifies.
 
 **Pick the watcher,** the first of these that fits. They are ordered by reliability
 and token cost.
@@ -184,7 +184,11 @@ and token cost.
    is a fresh, small context, where an orchestrator check re-reads its whole context.
    The task is stored on disk, so no session's rotation can drop it. Create it in a
    turn the operator typed in the desktop app: only then does it keep this session's
-   permission mode, and otherwise its runs may pause to ask.
+   permission mode, and otherwise its runs may pause to ask. It only notifies: its run
+   messages the orchestrator with the trigger, this session's id and the pickup, or
+   comments them on the workstream's ticket when no orchestrator is running. It never
+   calls `unarchive_session` itself. A run un-archiving a session it did not start
+   raises an approval card, and the un-park then waits on the operator.
 3. Never a cloud routine. `unarchive_session` is unavailable in remote-dispatched
    sessions.
 
@@ -201,16 +205,18 @@ and token cost.
 4. Archive this session once the watcher is confirmed, the same prove-then-archive as
    a rotation.
 
-**Watching.** When the trigger fires, the watcher:
+**Watching.** When the trigger fires, a scheduled task's run notifies as in item 2 of
+"Pick the watcher" and stops. The un-archive is done by a live session: the
+orchestrator, or a live watcher of kind 1. That session:
 
 1. Un-archives the parked session by its id, with `unarchive_session`. It never starts
    a fresh session in its place: the parked session's own context is the point.
 2. Sends it the trigger by message, naming the pickup.
-3. Checks with `get_session` that the session is no longer archived. The watcher did
-   not start it, so the un-archive may raise an approval card for the operator. If the
-   un-archive is refused or still waiting, it messages the orchestrator, or comments on
-   the ticket when no orchestrator is running. It never reports the session as resumed
-   until `get_session` shows it.
+3. Checks with `get_session` that the session is no longer archived. The un-archive
+   may raise an approval card for the operator. If it is refused or still waiting, the
+   orchestrator says so in its next status, and a live watcher messages the
+   orchestrator, or comments on the ticket when no orchestrator is running. It never
+   reports the session as resumed until `get_session` shows it.
 
 A live watcher carries the trigger in its seed until it fires, and passes it on at each
 rotation. A scheduled task fires only while the desktop app is open; a run missed while
