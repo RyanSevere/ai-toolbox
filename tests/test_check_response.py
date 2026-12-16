@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_check_response.py
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-12-15
+# Last Updated: 2026-12-16
 # Description: Transcript fixtures for responses/check_response.py, its shared
 #              shape core and its per-tool adapters. Every case here was
 #              found by using the script and verified by hand first; the tests
@@ -2944,7 +2944,7 @@ class FirstReplyReset(TranscriptCase):
     def first_turn_findings(self, opener: str, reply: str) -> list[str]:
         """Look-back findings for the transcript's first turn, graded at index 0."""
         turns = claude.turns(self.transcript(opener, k_final(reply), k_user("two - in progress")))
-        return cr.continuation_for(claude, turns, 1)
+        return cr.continuation_for(claude, turns, 0)
 
     def test_a_first_reply_starting_at_dc2_after_a_typed_message_is_flagged(self):
         """Intent: ticket Done when 1 - a session's first reply, to a typed message, whose
@@ -2963,14 +2963,14 @@ class FirstReplyReset(TranscriptCase):
         opener = k_originless("a brief from elsewhere")
         turns = claude.turns(self.transcript(opener, k_final(self.DRIFTED), k_user("two")))
         self.assertEqual(turns[0].kind, shape.NOTIFICATION)
-        self.assertEqual(cr.continuation_for(claude, turns, 1), [self.FINDING])
+        self.assertEqual(cr.continuation_for(claude, turns, 0), [self.FINDING])
 
     def test_an_originless_first_turn_starting_at_dc1_is_clean(self):
         """Intent: ticket Edge cases (boundary values) - the same first turn starting at DC1
         has no finding of either kind. Passes before the change; guards it."""
         turns = claude.turns(self.transcript(
             k_originless("a brief from elsewhere"), k_final(CONDENSED_CLEAN), k_user("two")))
-        self.assertEqual(cr.continuation_for(claude, turns, 1), [])
+        self.assertEqual(cr.continuation_for(claude, turns, 0), [])
 
     def test_the_stop_hook_sends_back_a_first_reply_starting_at_dc2(self):
         """Intent: ticket Done when 1 - on the Stop path, a first reply starting at DC2 gets
