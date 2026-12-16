@@ -5118,10 +5118,11 @@ class Rollout(unittest.TestCase):
 
     def test_ff_behind_never_pulls_a_dirty_target(self):
         """Intent: the fast-forward ticket, Done when 4. With --ff-behind a dirty
-        target that is also behind is refused as dirty, and its HEAD does not move."""
+        target that is also behind is refused as dirty, and its HEAD does not move.
+        The dirt is a tracked edit: an untracked file off the render plan is not dirt."""
         self.leave_behind("alpha", "remote.txt")
         alpha = self.root / "alpha"
-        (alpha / "scribble.txt").write_text("uncommitted\n", encoding="utf-8", newline="\n")
+        (alpha / "README.md").write_text("alpha\nuncommitted\n", encoding="utf-8", newline="\n")
         before = self.state("alpha")
 
         result = self.rollout("x", "--ff-behind")
