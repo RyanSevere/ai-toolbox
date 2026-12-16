@@ -1897,6 +1897,9 @@ class CheckoutFreshness(unittest.TestCase):
 
     @staticmethod
     def remove_tree(folder: Path) -> None:
+        if not folder.exists():  # a subtest may already have removed it
+            return
+
         def writable(func, path, _exc):  # git object files are read-only on Windows
             os.chmod(path, 0o700)
             func(path)
