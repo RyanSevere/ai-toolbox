@@ -193,7 +193,8 @@ For each rotation the orchestrator ordered, check the successor once it appears 
 
 A parked primary hands its trigger to the orchestrator when the trigger reaches the
 orchestrator as a message anyway, under the `workstream-primary` skill's Parking
-section. Otherwise a scheduled task watches it, and the orchestrator holds nothing.
+section. Otherwise a scheduled task watches it and messages the orchestrator when it
+fires, and the orchestrator holds nothing until that message.
 
 - The orchestrator confirms it holds the trigger, carries it in its seed with the
   parked session's id until it fires, and passes it on at each rotation.
@@ -202,8 +203,8 @@ section. Otherwise a scheduled task watches it, and the orchestrator holds nothi
 - It checks with `get_session` that the session is no longer archived. The un-archive
   may raise an approval card for the operator; a refused or waiting one is reported in
   the next status, never as resumed.
-- A scheduled-task watcher that cannot un-archive messages the orchestrator, which
-  does the same steps.
+- A scheduled task's message is the trigger arriving: the orchestrator does the same
+  steps. A scheduled task never un-archives.
 
 ## Modes
 
