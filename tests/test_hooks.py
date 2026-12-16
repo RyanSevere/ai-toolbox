@@ -1790,7 +1790,7 @@ class CheckoutFreshness(unittest.TestCase):
     FileNotFoundError subprocess.run raises. Line texts are matched by key word, ignoring case.
     """
 
-    FETCH_TIMEOUT = 0.5
+    FETCH_TIMEOUT = 5  # the hook's own value; a real local fetch can pass 0.5 s under load
 
     def setUp(self):
         self.freshness = load("freshness", HOOKS / "lib" / "freshness.py")
