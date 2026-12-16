@@ -1147,7 +1147,7 @@ class SessionStart(unittest.TestCase):
 
     def test_the_manifest_names_the_event_the_kind_and_the_tool(self):
         text = (HOOKS / "session-start" / "hook.yaml").read_text(encoding="utf-8")
-        for line in ("event: session.start", "kind: observer", "tools: [claude]", "timeout: 10",
+        for line in ("event: session.start", "kind: observer", "tools: [claude]", "timeout: 15",
                      'run: ["{python}", "{hooks}/session-start/hook.py"]'):
             self.assertIn(line, text.splitlines())
 
