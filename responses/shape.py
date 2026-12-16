@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/responses/shape.py
 # Created by: Ryan Severe
 # Created: 2026-10-09
-# Last Updated: 2026-12-15
+# Last Updated: 2026-12-16
 # Description: The tool-neutral half of the response checker.
 #              Parses a reply against the response shape, grades it, and walks
 #              back over finished turns to collect replies whose turn never ran
@@ -194,6 +194,7 @@ class Turn:
     last: str = ""
     findings: list[str] = field(default_factory=list)
     operator_input: bool = False  # the operator gave input inside this turn
+    placeholder: bool = False  # the stand-in an adapter returns for an unreadable transcript
     layer: bool = False  # the transcript shows a layer 1 or 2 skill loaded: STATUS required
 
 
@@ -584,11 +585,17 @@ def continuation_findings(turns: list[Turn], index: int) -> list[str]:
     A turn that opened on a typed operator message, or holds operator input inside a
     background-event turn, gets the reset check instead: one 'reset:' finding for each ID
     series whose lowest number is above 1, in prefix order.
+
+    The session's first turn is reset-checked whatever opened it, because there is no
+    previous reply to continue. A placeholder turn, the stand-in for an unreadable or
+    empty transcript, is never checked.
     """
-    if index < 1 or index >= len(turns):
+    if index < 0 or index >= len(turns):
         return []
     turn = turns[index]
-    if turn.kind != NOTIFICATION or turn.operator_input:
+    if turn.placeholder:
+        return []
+    if index == 0 or turn.kind != NOTIFICATION or turn.operator_input:
         return reset_findings(turn.text)
     before = turns[index - 1]
     if not before.text.strip():
