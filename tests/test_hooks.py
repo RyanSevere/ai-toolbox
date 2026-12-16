@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_hooks.py
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-11-26
+# Last Updated: 2026-12-16
 # Description: Tests for the editor safety hooks, hooks/no-secret-defaults,
 #              hooks/no-shell-file-edits, hooks/no-destructive-shell and
 #              hooks/no-generated-edits, hooks/session-start,
@@ -56,6 +56,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1146,7 +1147,7 @@ class SessionStart(unittest.TestCase):
 
     def test_the_manifest_names_the_event_the_kind_and_the_tool(self):
         text = (HOOKS / "session-start" / "hook.yaml").read_text(encoding="utf-8")
-        for line in ("event: session.start", "kind: observer", "tools: [claude]", "timeout: 10",
+        for line in ("event: session.start", "kind: observer", "tools: [claude]", "timeout: 15",
                      'run: ["{python}", "{hooks}/session-start/hook.py"]'):
             self.assertIn(line, text.splitlines())
 
@@ -1774,6 +1775,293 @@ class HookInput(unittest.TestCase):
         for name, result in self.verdict(b"[]").items():
             with self.subTest(hook=name):
                 self.assertEqual(result["permission"], "deny")
+
+
+class CheckoutFreshness(unittest.TestCase):
+    """hooks/lib/freshness.check_and_forward(repo, fetch_timeout) -> str | None: fast-forward a
+    checkout that is clean and only behind its upstream, and say why for any other state.
+
+    Process: the behaviour under test is git's own (fetch, merge --ff-only, status), so each
+    case builds a temporary bare remote and clone; a mocked git would only restate the
+    implementation. Every wait is injected small and no case touches the network.
+
+    Assumed seams: the module is hooks/lib/freshness.py, it runs git through subprocess.run
+    (fetch with a timeout= keyword), and finds git with shutil.which or by the
+    FileNotFoundError subprocess.run raises. Line texts are matched by key word, ignoring case.
+    """
+
+    FETCH_TIMEOUT = 5  # the hook's own value; a real local fetch can pass 0.5 s under load
+
+    def setUp(self):
+        self.freshness = load("freshness", HOOKS / "lib" / "freshness.py")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.remote = self.tmp / "remote.git"
+        self.other = self.tmp / "other"
+        self.work = self.tmp / "work"
+        self.git(self.tmp, "init", "--bare", "--initial-branch=main", str(self.remote))
+        self.git(self.tmp, "init", "--initial-branch=main", str(self.other))
+        self.git(self.other, "remote", "add", "origin", str(self.remote))
+        self.commit(self.other, "base.txt")
+        self.git(self.other, "push", "origin", "main")
+        self.git(self.tmp, "clone", str(self.remote), str(self.work))
+
+    def git(self, cwd: Path, *args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            cwd=cwd, check=True, capture_output=True, text=True, timeout=60)
+        return done.stdout.strip()
+
+    def commit(self, repo: Path, name: str, text: str = "x") -> None:
+        (repo / name).write_text(text, encoding="utf-8")
+        self.git(repo, "add", name)
+        self.git(repo, "commit", "-m", f"add {name}")
+
+    def remote_advances(self, count: int, name: str = "r") -> None:
+        for i in range(count):
+            self.commit(self.other, f"{name}{i}.txt")
+        self.git(self.other, "push", "origin", "main")
+
+    def head(self) -> str:
+        return self.git(self.work, "rev-parse", "HEAD")
+
+    def check(self) -> str | None:
+        return self.freshness.check_and_forward(self.work, self.FETCH_TIMEOUT)
+
+    def test_a_directory_that_is_not_a_git_repository_gives_no_line_and_runs_no_git(self):
+        """Intent: ticket "Edge cases", empty or missing: not a git repository, no line, no
+        git call."""
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        with mock.patch("subprocess.run") as run, mock.patch("subprocess.Popen") as popen, \
+                mock.patch("subprocess.check_output") as out:
+            self.assertIsNone(self.freshness.check_and_forward(plain, self.FETCH_TIMEOUT))
+        for spy in (run, popen, out):
+            spy.assert_not_called()
+
+    def test_zero_commits_behind_gives_no_line(self):
+        """Intent: ticket "Edge cases", boundary values: 0 commits behind, no line."""
+        before = self.head()
+        self.assertIsNone(self.check())
+        self.assertEqual(self.head(), before)
+
+    def test_clean_and_only_behind_is_fast_forwarded_and_the_line_names_the_count(self):
+        """Intent: ticket "Done when", first item: a clean checkout that is only behind is
+        fast-forwarded, and the session is told."""
+        self.remote_advances(3)
+        line = self.check()
+        self.assertEqual(self.head(), self.git(self.other, "rev-parse", "HEAD"))
+        self.assertIsNotNone(line)
+        self.assertIn("3", line)
+
+    def test_a_checkout_that_is_not_only_behind_is_left_alone_and_the_line_says_which(self):
+        """Intent: ticket "Done when", second item: a dirty, ahead, diverged or off-branch
+        checkout is not touched, and the session is told why."""
+        def ahead():
+            self.remote_advances(0)
+            self.commit(self.work, "mine.txt")
+
+        def diverged():
+            self.remote_advances(2)
+            self.commit(self.work, "mine.txt")
+
+        def off_branch():
+            self.remote_advances(2)
+            self.git(self.work, "checkout", "-b", "topic", "--track", "origin/main")
+
+        def staged():
+            self.remote_advances(2)
+            (self.work / "base.txt").write_text("changed", encoding="utf-8")
+            self.git(self.work, "add", "base.txt")
+
+        def unstaged():
+            self.remote_advances(2)
+            (self.work / "base.txt").write_text("changed", encoding="utf-8")
+
+        cases = {"ahead": ahead, "diverged": diverged, "off the tracked branch": off_branch,
+                 "staged": staged, "unstaged": unstaged}
+        key = {"ahead": "ahead", "diverged": "diverged", "off the tracked branch": "branch",
+               "staged": "staged", "unstaged": "unstaged"}
+        for name, setup in cases.items():
+            with self.subTest(case=name):
+                self.tearDown_and_rebuild()
+                setup()
+                before = self.head()
+                line = self.check()
+                self.assertEqual(self.head(), before)
+                self.assertIsNotNone(line)
+                self.assertIn(key[name], line.lower())
+                if name == "staged":
+                    self.assertNotIn("unstaged", line.lower())
+
+    @staticmethod
+    def remove_tree(folder: Path) -> None:
+        if not folder.exists():  # a subtest may already have removed it
+            return
+
+        def writable(func, path, _exc):  # git object files are read-only on Windows
+            os.chmod(path, 0o700)
+            func(path)
+        shutil.rmtree(folder, onerror=writable)
+
+    def tearDown_and_rebuild(self):
+        """A fresh remote and clone for the next subTest."""
+        for folder in (self.remote, self.other, self.work):
+            self.remove_tree(folder)
+        self.git(self.tmp, "init", "--bare", "--initial-branch=main", str(self.remote))
+        self.git(self.tmp, "init", "--initial-branch=main", str(self.other))
+        self.git(self.other, "remote", "add", "origin", str(self.remote))
+        self.commit(self.other, "base.txt")
+        self.git(self.other, "push", "origin", "main")
+        self.git(self.tmp, "clone", str(self.remote), str(self.work))
+
+    def test_an_untracked_file_the_fast_forward_would_overwrite_is_refused(self):
+        """Intent: ticket "Edge cases", duplicates and ordering: merge --ff-only refuses, no
+        change, and a line saying so."""
+        self.commit(self.other, "clash.txt", "remote")
+        self.git(self.other, "push", "origin", "main")
+        (self.work / "clash.txt").write_text("local", encoding="utf-8")
+        before = self.head()
+        line = self.check()
+        self.assertEqual(self.head(), before)
+        self.assertEqual((self.work / "clash.txt").read_text(encoding="utf-8"), "local")
+        self.assertIsNotNone(line)
+        self.assertIn("refused", line.lower())
+
+    def test_an_untracked_file_the_fast_forward_would_not_touch_is_kept_and_does_not_block(self):
+        """Intent: ticket "Decided": an untracked file does not count as dirty for this
+        fast-forward."""
+        self.remote_advances(2)
+        (self.work / "notes.txt").write_text("mine", encoding="utf-8")
+        line = self.check()
+        self.assertEqual(self.head(), self.git(self.other, "rev-parse", "HEAD"))
+        self.assertEqual((self.work / "notes.txt").read_text(encoding="utf-8"), "mine")
+        self.assertIsNotNone(line)
+        self.assertIn("2", line)
+
+    def test_a_checkout_with_no_upstream_is_left_alone_with_one_line_saying_so(self):
+        """Intent: ticket "Decided": a checkout with no upstream is left alone, with one line
+        saying so."""
+        self.git(self.work, "branch", "--unset-upstream")
+        before = self.head()
+        line = self.check()
+        self.assertEqual(self.head(), before)
+        self.assertIsNotNone(line)
+        self.assertIn("no upstream", line.lower())
+        self.assertEqual(len(line.splitlines()), 1)
+
+    def test_a_fetch_that_fails_or_times_out_changes_nothing_and_says_freshness_is_unknown(self):
+        """Intent: ticket "Edge cases", failed dependency: the fetch fails or times out, no
+        change, a line saying freshness is unknown, never that it is current."""
+        real_run = subprocess.run
+        fetch_kwargs: list[dict] = []
+
+        def timing_out(args, *a, **kw):
+            if "fetch" in args:
+                fetch_kwargs.append(kw)
+                raise subprocess.TimeoutExpired(args, kw.get("timeout", 0))
+            return real_run(args, *a, **kw)
+
+        def remote_removed():
+            self.remove_tree(self.remote)
+            return mock.patch("subprocess.run", wraps=real_run)
+
+        for name, patcher in (("remote gone", remote_removed),
+                              ("timeout", lambda: mock.patch("subprocess.run",
+                                                             side_effect=timing_out))):
+            with self.subTest(case=name):
+                self.tearDown_and_rebuild()
+                self.remote_advances(2)
+                before = self.head()
+                with patcher():
+                    line = self.check()
+                self.assertEqual(self.head(), before)
+                self.assertIsNotNone(line)
+                self.assertIn("unknown", line.lower())
+                for word in ("current", "up to date", "up-to-date"):
+                    self.assertNotIn(word, line.lower())
+        self.assertEqual([kw.get("timeout") for kw in fetch_kwargs], [self.FETCH_TIMEOUT])
+
+    def test_git_missing_from_the_path_says_freshness_is_unknown(self):
+        """Intent: ticket "Edge cases", failed dependency: git is not on the path, the same
+        as a failed fetch."""
+        self.remote_advances(2)
+        before = self.head()
+        for name, patches in (
+                ("which finds nothing", [mock.patch("shutil.which", return_value=None)]),
+                ("run cannot start git", [mock.patch("subprocess.run",
+                                                     side_effect=FileNotFoundError("git"))])):
+            with self.subTest(case=name):
+                with patches[0]:
+                    line = self.check()
+                self.assertEqual(self.head(), before)
+                self.assertIsNotNone(line)
+                self.assertIn("unknown", line.lower())
+
+
+class SessionStartFreshness(unittest.TestCase):
+    """hooks/session-start calls the freshness check for the payload's cwd.
+
+    Process: the end-to-end case needs a real clone that is behind, which only git can build.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hook = load("session_start_fresh", HOOKS / "session-start" / "hook.py")
+
+    def start(self, cwd) -> str:
+        data = json.dumps({"hook_event_name": "SessionStart", "source": "startup",
+                           "cwd": cwd}).encode()
+        out = io.StringIO()
+        with mock.patch("sys.stdin", new=stdin_of(data)), mock.patch("sys.stdout", new=out), \
+                mock.patch("sys.argv", ["hook.py", "--tool", "claude"]):
+            self.assertEqual(self.hook.main(), 0)
+        return json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
+
+    def test_a_behind_checkout_is_fast_forwarded_and_the_count_line_is_added(self):
+        """Intent: ticket "Done when", first item, through the hook: the session is told."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+
+        def git(cwd: Path, *args: str) -> str:
+            return subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                cwd=cwd, check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+
+        git(root, "init", "--bare", "--initial-branch=main", "remote.git")
+        git(root, "init", "--initial-branch=main", "other")
+        other = root / "other"
+        git(other, "remote", "add", "origin", str(root / "remote.git"))
+        for i in range(4):
+            (other / f"f{i}.txt").write_text("x", encoding="utf-8")
+            git(other, "add", ".")
+            git(other, "commit", "-m", f"c{i}")
+            if i == 0:
+                git(other, "push", "origin", "main")
+                git(root, "clone", str(root / "remote.git"), "work")
+        git(other, "push", "origin", "main")
+        work = root / "work"
+        context = self.start(str(work))
+        self.assertEqual(git(work, "rev-parse", "HEAD"), git(other, "rev-parse", "HEAD"))
+        extra = [ln for ln in context.splitlines() if ln != SessionStart.ROLE]
+        self.assertEqual(len(extra), 1)
+        self.assertIn("3", extra[0])
+
+    def test_a_non_string_cwd_adds_nothing_and_runs_no_git(self):
+        """Characterisation: the hook already ignores a non-string cwd (see SessionStart);
+        this pins that the new call keeps it so, with no git call."""
+        with mock.patch("subprocess.run") as run:
+            context = self.start(7)
+        self.assertEqual(context, SessionStart.ROLE)
+        run.assert_not_called()
+
+    def test_the_manifest_timeout_fits_the_five_second_fetch_plus_the_hooks_own_work(self):
+        """Intent: ticket "Touches": timeout raised to fit the fetch. The floor of 15 is the
+        test writer's reading of that line, to be confirmed."""
+        manifest = yaml.safe_load((HOOKS / "session-start" / "hook.yaml").read_text("utf-8"))
+        self.assertGreaterEqual(manifest["timeout"], 15)
 
 
 if __name__ == "__main__":
