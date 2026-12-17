@@ -192,8 +192,9 @@ look optional.
 ## File headers
 
 - Every new file gets the full header - the metadata block, and the profile's
-  header art if it defines one - except a ticket or comment body drafted in
-  `scratch/`, which is posted and goes with its workstream.
+  header art if it defines one - except the exemptions the file-header spec
+  lists: a ticket or comment body drafted in `scratch/`, which is posted and
+  goes with its workstream, and a file that opens with frontmatter.
 - The art is write-once: emit on create, ignore on read, skip on edit.
 - Update `Last Updated` on any modification.
 - No repo is exempt.

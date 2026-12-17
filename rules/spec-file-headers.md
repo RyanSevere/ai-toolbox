@@ -49,6 +49,13 @@ No repo is exempt.
   the tracker and deleted, so a header would only land in the issue text.
 - **Exempt: `LICENSE` and `VERSION` at the repository root.** A header stops
   GitHub recognising the licence and breaks a plain read of the version string.
+- **Exempt: a file that opens with frontmatter** - its first line is `---`.
+  That covers every rule, spec, skill and agent seed, and the rule and skill
+  files rendered from them. The renderer refuses a seed that does not open with
+  `---`, so the header cannot go first, and it does not go inside the
+  frontmatter either. Leave such a file without one. Git history records when
+  it changed, and a rendered file carries its render stamp. The header check
+  skips these files the same way.
 
 ---
 
