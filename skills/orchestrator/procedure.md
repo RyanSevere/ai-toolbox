@@ -44,7 +44,7 @@ from memory of an earlier one:
   started itself, normally 0.
 - **Title prefixes:** read each session's title prefix against its STATUS line, under
   the `workstream-primary` skill's title prefix section. A `working` prefix on a
-  session that is not running is stale. `pending workers` and `pending ci` are waits
+  session that is not running is stale. `pending workers`, `pending ci` and `pending task` are waits
   on a session's own work, never a missing session. Report a stale one to its session
   by message; do not fix it yourself.
 - **Rotation calls:** which sessions meet a rotation trigger (Who rotates, below), from

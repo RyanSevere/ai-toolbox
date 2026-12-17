@@ -33,6 +33,9 @@ tickets.
 - It designs, refines, reviews, pushes and opens pull requests for its workstream.
 - It hands every agent-ready ticket to a Sonnet worker under the `delegate` skill,
   in parallel, without asking per ticket.
+- Once a ticket is agent-ready, the primary makes no code or test edits for it; a
+  worker builds it. The one exception is a tuning loop the operator is driving live,
+  turn by turn.
 - It reviews every worker diff before pushing: one pull request per ticket.
 - It asks for a merge only once every check on the pull request is green, as the
   profile's conduct rules require; until then it fixes or waits.
@@ -86,7 +89,7 @@ receiver, which re-reads its whole context.
 ## Title prefix
 
 The session's title carries one prefix, then ` - ` and the session's name. The
-operator reads a dozen sessions at a glance by it. The ten prefixes:
+operator reads a dozen sessions at a glance by it. The eleven prefixes:
 
 - `working`: a turn is running. Set at the start of every turn, replaced before the
   reply.
@@ -96,8 +99,9 @@ operator reads a dozen sessions at a glance by it. The ten prefixes:
 - `pending push`: a push or its gates are running, and nothing is asked.
 - `pending workers`: the session's remaining work all waits on its own workers, and
   nothing is asked.
-- `pending ci`: the session waits on its own pull request's checks, or on a background
-  task it started, and nothing is asked.
+- `pending ci`: the session waits on its own pull request's checks, and nothing is asked.
+- `pending task`: the session waits only on a background task it started, such as a long
+  suite or a watched reading, with no pull request involved, and nothing is asked.
 - `pending <short name>`: waiting on another live session, named by the exact short
   name `list_sessions` reports. It means this session is blocked until that session
   acts. Watching or waiting on a session that does not block you gets no prefix.
@@ -124,10 +128,10 @@ Rules:
   `holding pending desk` in night mode, or in an away period with every ask held.
 - A wait on the session's own work always names what it waits on: `pending workers`
   for its workers, `pending push` for its push, `pending ci` for its pull request's
-  checks or a background task it started. No such wait is left bare.
+  checks, `pending task` for a background task it started. No such wait is left bare.
 - A reply that asks and also has a push running is `needs you`. The ask wins.
 - A `pending <name>` whose session is archived or gone is stale. Reset it. This does
-  not apply to `pending workers` and `pending ci`, which name no session.
+  not apply to `pending workers`, `pending ci` and `pending task`, which name no session.
 - If `list_sessions` cannot be read, keep the prefix and say in the wrap-up that the
   target could not be checked. Never treat it as gone.
 - A `working` prefix on a session that is not running means its last turn was cut off.
