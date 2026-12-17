@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_claude_render.py
 # Created by: Ryan Severe
 # Created: 2026-11-13
-# Last Updated: 2026-11-21
+# Last Updated: 2026-12-17
 # Description: Tests for Claude Code as a render target - rules, skills and agents -
 #              and for the tool table Copilot, Cursor and Claude Code share. Covers
 #              rule scope rendering, the skill root, agent frontmatter, a fake
@@ -582,9 +582,9 @@ class TitlePrefixes(unittest.TestCase):
     def entries(self, plan: sync.Plan) -> list[dict]:
         return yaml.safe_load(plan[self.RENDERED])["prefixes"]
 
-    def test_no_key_renders_the_cores_default_of_ten(self):
+    def test_no_key_renders_the_cores_default_of_eleven(self):
         entries = self.entries(self.plan())
-        self.assertEqual(len(entries), 10)
+        self.assertEqual(len(entries), 11)
         shipped = yaml.safe_load(self.DEFAULT.read_text(encoding="utf-8"))["prefixes"]
         self.assertEqual(entries, shipped)
 
