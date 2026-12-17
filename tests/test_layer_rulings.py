@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_layer_rulings.py
 # Created by: Ryan Severe
 # Created: 2026-11-23
-# Last Updated: 2026-12-13
+# Last Updated: 2026-12-17
 # Description: The layer-skill rulings. The workstream-primary and orchestrator
 #              skills state that information goes on STATUS and a message is for
 #              action, that no rotation starts while Remote Control is on, that
@@ -394,6 +394,30 @@ class LayerRulings(unittest.TestCase):
             if re.search(r"(?i)\b(night|morning)\b", rest) and not re.search(r"(?i)\baway\b", rest):
                 offenders.append(block[:100])
         self.assertEqual(offenders, [], "night or morning without away beside the prefix")
+
+    def test_primary_what_it_owns_forbids_its_own_code_edits_on_an_agent_ready_ticket(self):
+        """Intent: the ticket's Done when - the What it owns section says that once a
+        ticket is agent-ready the primary makes no code or test edits for it, and a
+        worker builds it."""
+        section = between(PRIMARY, "## What it owns", "## Before a worker starts")
+        self.assertIn("agent-ready", section)
+        self.assertIn("no code or test edits", section)
+
+    def test_primary_what_it_owns_names_the_live_tuning_exception(self):
+        """Intent: the ticket's Done when - the What it owns section names the one
+        exception to the no-edits rule: a tuning loop the operator is driving live."""
+        section = between(PRIMARY, "## What it owns", "## Before a worker starts")
+        self.assertIn("the one exception is a tuning loop the operator is driving live",
+                      section.lower())
+
+    def test_primary_no_code_edits_rule_sits_in_what_it_owns(self):
+        """Intent: the ticket's Done when - the no-edits rule is stated once, inside
+        What it owns, and nowhere else in the skill."""
+        phrase = "no code or test edits"
+        section = between(PRIMARY, "## What it owns", "## Before a worker starts")
+        self.assertIn(phrase, section)
+        whole = squash(PRIMARY.read_text(encoding="utf-8"))
+        self.assertEqual(whole.count(phrase), 1)
 
 
 if __name__ == "__main__":

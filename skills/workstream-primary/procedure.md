@@ -33,6 +33,9 @@ tickets.
 - It designs, refines, reviews, pushes and opens pull requests for its workstream.
 - It hands every agent-ready ticket to a Sonnet worker under the `delegate` skill,
   in parallel, without asking per ticket.
+- Once a ticket is agent-ready, the primary makes no code or test edits for it; a
+  worker builds it. The one exception is a tuning loop the operator is driving live,
+  turn by turn.
 - It reviews every worker diff before pushing: one pull request per ticket.
 - It asks for a merge only once every check on the pull request is green, as the
   profile's conduct rules require; until then it fixes or waits.
