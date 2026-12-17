@@ -187,6 +187,39 @@ class LayerRulings(unittest.TestCase):
         self.assertIn("`pending ci`", section)
         self.assertIn("always names what it waits on", section)
 
+    def test_primary_title_prefix_section_names_pending_task(self):
+        """Intent: the ticket's Done when - the skill's Title prefix section lists
+        `pending task` for a wait on a background task the session started."""
+        section = between(PRIMARY, "## Title prefix", "## Rotation")
+        self.assertIn("`pending task`", section)
+
+    def test_primary_pending_ci_bullet_leaves_background_tasks_to_pending_task(self):
+        """Intent: the ticket's Done when - `pending ci` means only the session's own pull
+        request's checks, so its bullet no longer mentions a background task."""
+        section = between(PRIMARY, "## Title prefix", "## Rotation")
+        start = section.index("- `pending ci`:")
+        end = section.find(" - `", start + 1)  # the text is squashed to one line
+        bullet = section[start:end if end != -1 else None]
+        self.assertNotIn("background task", bullet)
+
+    def test_primary_title_prefix_section_counts_eleven_prefixes(self):
+        """Intent: the ticket's Done when - with `pending task` added, the section's count
+        line reads "The eleven prefixes"."""
+        section = between(PRIMARY, "## Title prefix", "## Rotation")
+        self.assertIn("The eleven prefixes", section)
+
+    def test_primary_staleness_rule_excludes_pending_task(self):
+        """Intent: the ticket's Done when - the staleness rule for `pending <name>` also
+        excludes `pending task`, which names no session."""
+        rule = between(PRIMARY, "- A `pending <name>` whose session", "- If `list_sessions`")
+        self.assertIn("`pending task`", rule)
+
+    def test_orchestrator_title_check_names_pending_task(self):
+        """Intent: the ticket's Done when - the orchestrator's title check names
+        `pending task`, so it does not report it as a missing session."""
+        check = between(ORCHESTRATOR, "- **Title prefixes:**", "- **Rotation calls:**")
+        self.assertIn("`pending task`", check)
+
     def test_primary_title_prefix_section_has_no_unprefixed_case(self):
         """Intent: the ticket's Done when - the skill no longer has a "leaves no prefix"
         case; a wait on the session's own work is never left bare."""

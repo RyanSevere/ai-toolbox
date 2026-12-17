@@ -1603,6 +1603,41 @@ class TitlePrefix(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(self.graded(title, self.NO_ASK), (0, ""))
 
+    def test_pending_task_is_a_literal_no_ask_entry_before_the_pending_pattern(self):
+        """Intent: the ticket's Done when - the default list has a literal `pending task`
+        entry with rule no-ask, ahead of the `pending <name>` pattern."""
+        entries = self.hook.load_entries(TITLE_PREFIX / "prefixes.yaml")
+        names = [e.get("prefix") or e.get("label") for e in entries]
+        self.assertIn("pending task", names)
+        entry = entries[names.index("pending task")]
+        self.assertEqual(entry.get("prefix"), "pending task", "literal, not a pattern")
+        self.assertEqual(entry["rule"], "no-ask")
+        self.assertLess(names.index("pending task"), names.index("pending <name>"))
+
+    def test_pending_task_matches_its_own_entry_not_the_pending_pattern(self):
+        """Intent: the ticket's Done when - a `pending task` title resolves to the literal
+        entry, not to `pending <name>`."""
+        entries = self.hook.load_entries(TITLE_PREFIX / "prefixes.yaml")
+        entry = self.hook.match(entries, "pending task")
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.get("prefix"), "pending task")
+
+    def test_pending_task_with_an_ask_is_sent_back_naming_it(self):
+        """Intent: the ticket's Done when - a `pending task` title on a reply with an ask
+        is a finding labelled `pending task`, not `pending <name>`. The title text itself is
+        echoed in the message, so the check is on the label in brackets."""
+        for reply in (self.WITH_ASK, self.WITH_STEPS):
+            with self.subTest(reply=reply[:40]):
+                code, err = self.graded("pending task - x", reply)
+                self.assertEqual(code, 2)
+                self.assertIn("(pending task)", err)
+
+    def test_pending_task_without_an_ask_is_clean(self):
+        """Characterisation: the generic `pending <name>` pattern already passes this title
+        on a reply with no ask, so this passes before the change; it guards the Done when
+        item (clean without an ask) once the literal entry is added."""
+        self.assertEqual(self.graded("pending task - x", self.NO_ASK), (0, ""))
+
     def test_an_unknown_prefix_passes(self):
         self.assertEqual(self.graded("something else - x", self.NO_ASK)[0], 0)
 
