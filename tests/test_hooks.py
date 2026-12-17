@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_hooks.py
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-12-16
+# Last Updated: 2026-12-17
 # Description: Tests for the editor safety hooks, hooks/no-secret-defaults,
 #              hooks/no-shell-file-edits, hooks/no-destructive-shell and
 #              hooks/no-generated-edits, hooks/session-start,
@@ -1520,9 +1520,9 @@ class TitlePrefix(unittest.TestCase):
         self.assertEqual((spec["event"], spec["tools"]), ("turn.end", ["claude"]))
         self.assertEqual(spec["run"][:2], ["{python}", "{hooks}/title-prefix/hook.py"])
 
-    def test_the_default_vocabulary_holds_ten_entries(self):
+    def test_the_default_vocabulary_holds_eleven_entries(self):
         entries = self.hook.load_entries(TITLE_PREFIX / "prefixes.yaml")
-        self.assertEqual(len(entries), 10)
+        self.assertEqual(len(entries), 11)
         self.assertEqual({e["rule"] for e in entries}, {"ask", "no-ask", "unchecked"})
 
     def test_ask_rule_with_no_ask_is_sent_back_naming_the_prefix(self):
