@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/sync.py
 # Created by: Ryan Severe
 # Created: 2026-09-14
-# Last Updated: 2026-12-12
+# Last Updated: 2026-12-16
 # Description: Renders the core and a profile's seeds into a consuming repository's
 #              per-tool formats and stamps each output with the source SHA.
 #              Dry-run by default; --write applies. Never writes Tier 3.
@@ -386,6 +386,7 @@ def load_profile(folder: Path) -> dict:
     check_tracked(data, path)
     check_repo_names(data, path)
     check_target_kinds(data, path)
+    check_push_timeouts(data, path)
     selected_tools(data, str(path))
     gate_report_skips(data, str(path))
     gate_report_rerun(data, str(path))
@@ -429,6 +430,18 @@ def check_repo_names(data: dict, path: Path) -> None:
                         f"{path}: {section}: {name!r} {key}: {value!r} is not allowed. "
                         "Use letters, digits, - _ and ., with no spaces or /. "
                         "Set owner: for a repository under another owner")
+
+
+def check_push_timeouts(data: dict, path: Path) -> None:
+    """Refuse a target `push_timeout:` that is not a whole number of seconds above zero.
+    A bool is refused: `true` is not a count of seconds."""
+    for name, cfg in (data.get("targets") or {}).items():
+        if not isinstance(cfg, dict) or "push_timeout" not in cfg:
+            continue
+        value = cfg["push_timeout"]
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise SyncError(f"{path}: targets: {name!r} push_timeout: {value!r} is not allowed. "
+                            "Use a whole number of seconds above 0")
 
 
 TARGET_KIND_FOLDER = "folder"
@@ -3052,6 +3065,28 @@ def read_lock(path: Path) -> dict | None:
     )
 
 
+def status_entries(repo: Path) -> tuple[list[str], list[str]]:
+    """One `git status` read, split into tracked changes and untracked files (each file, not
+    its folder). A failed read raises, so it never reads as a clean tree."""
+    parts = git_at(repo, "status", "--porcelain=v1", "-z", "-uall").split("\0")
+    tracked: list[str] = []
+    untracked: list[str] = []
+    index = 0
+    while index < len(parts):
+        entry = parts[index]
+        index += 1
+        if not entry:
+            continue
+        code, rel = entry[:2], entry[3:]
+        if code == "??":
+            untracked.append(rel)
+            continue
+        tracked.append(rel)
+        if "R" in code or "C" in code:
+            index += 1  # a rename or copy is followed by its source path
+    return tracked, untracked
+
+
 def rollout_target(name: str, cfg: dict, root: Path, defaults: dict, sha: str,
                    manifest: dict, subject: str, profile_dir: Path,
                    ff_behind: bool = False) -> str:
@@ -3063,8 +3098,17 @@ def rollout_target(name: str, cfg: dict, root: Path, defaults: dict, sha: str,
     repo = root / name
     if not (repo / ".git").exists():
         raise SyncError(f"{repo} is not a git repository")
-    if git_at(repo, "status", "--porcelain").strip():
+    # The plan reads only the manifest, so it can be built first and decide which untracked
+    # files matter: only one on a path the rollout writes does.
+    plan = build_plan(name, cfg, defaults, sha, manifest, profile_dir)
+    tracked, untracked = status_entries(repo)
+    if tracked:
         raise SyncError("working tree is dirty - commit or stash first")
+    in_the_way = sorted(rel for rel in untracked if rel in plan or rel == ".gitignore")
+    if in_the_way:
+        raise SyncError("working tree is dirty - an untracked file is on a path the rollout "
+                        f"writes; move or commit it first: {', '.join(in_the_way)}")
+    preexisting = set(untracked)
     branch = cfg.get("branch", "main")
     current = git_at(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
     if current != branch:
@@ -3111,7 +3155,6 @@ def rollout_target(name: str, cfg: dict, root: Path, defaults: dict, sha: str,
         raise SyncError(f"{foreign} commit(s) ahead of its upstream that the rollout did not make; "
                         f"push or reset that clone first")
 
-    plan = build_plan(name, cfg, defaults, sha, manifest, profile_dir)
     said = ""
     if fast_forwarded is not None:
         # The render below overwrites these, which is why they are counted, not refused.
@@ -3137,8 +3180,10 @@ def rollout_target(name: str, cfg: dict, root: Path, defaults: dict, sha: str,
                         f"be committed; nothing committed: {', '.join(hidden)}")
 
     allowed = set(plan) | set(orphans) | {".gitignore"}
-    changed = [entry[3:] for entry in
-               git_at(repo, "status", "--porcelain=v1", "-z", "-uall").split("\0") if entry]
+    after_tracked, after_untracked = status_entries(repo)
+    # Untracked files that were there before the render are the owner's: never staged or
+    # committed. One that appeared during the render is not exempt.
+    changed = after_tracked + [rel for rel in after_untracked if rel not in preexisting]
     if not changed:
         return f"{said}already current"
     stray = sorted(rel for rel in changed if rel not in allowed)
@@ -3345,7 +3390,7 @@ def rollout(args: argparse.Namespace, manifest: dict, defaults: dict) -> int:
                 failed += 1
             else:
                 if args.push:
-                    ready.append((name, line))
+                    ready.append((name, line, cfg.get("push_timeout", PUSH_TIMEOUT)))
                 else:
                     print(f"{name}: ok, {line}, not pushed")
                     ok += 1
@@ -3354,8 +3399,8 @@ def rollout(args: argparse.Namespace, manifest: dict, defaults: dict) -> int:
         if ready:
             print(f"pushing {len(ready)} target(s), {workers} at a time")
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {pool.submit(push_target, args.root / name): (name, line)
-                           for name, line in ready}
+                futures = {pool.submit(push_target, args.root / name, timeout): (name, line)
+                           for name, line, timeout in ready}
                 for future in as_completed(futures):
                     name, line = futures[future]
                     try:

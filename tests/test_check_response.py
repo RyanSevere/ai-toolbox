@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_check_response.py
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-12-15
+# Last Updated: 2026-12-16
 # Description: Transcript fixtures for responses/check_response.py, its shared
 #              shape core and its per-tool adapters. Every case here was
 #              found by using the script and verified by hand first; the tests
@@ -2932,6 +2932,97 @@ class StopHookContinuation(TranscriptCase):
         self.assertIn("`decisions:`", paragraph)
         self.assertIn("`continuation:`", paragraph)
         self.assertIn("`transcript_path`", paragraph)
+
+
+class FirstReplyReset(TranscriptCase):
+    """A session's first reply has no previous reply to continue, so its IDs start at 1."""
+
+    DRIFTED = CONDENSED_CLEAN.replace("DC1", "DC2")
+    FINDING = "reset: DC2 follows an operator message - IDs restart at 1"
+    run_stop = StopHookContinuation.run_stop
+
+    def first_turn_findings(self, opener: str, reply: str) -> list[str]:
+        """Look-back findings for the transcript's first turn, graded at index 0."""
+        turns = claude.turns(self.transcript(opener, k_final(reply), k_user("two - in progress")))
+        return cr.continuation_for(claude, turns, 0)
+
+    def test_a_first_reply_starting_at_dc2_after_a_typed_message_is_flagged(self):
+        """Intent: ticket Done when 1 - a session's first reply, to a typed message, whose
+        lowest DC is DC2 gets the reset: finding when graded on the look-back path."""
+        self.assertEqual(self.first_turn_findings(k_user("one"), self.DRIFTED), [self.FINDING])
+
+    def test_a_first_reply_starting_at_dc1_is_clean(self):
+        """Intent: ticket Edge cases (boundary values) - a first reply starting at DC1
+        passes. Passes before the change; guards the new check against a false positive."""
+        self.assertEqual(self.first_turn_findings(k_user("one"), CONDENSED_CLEAN), [])
+
+    def test_a_first_turn_opened_by_another_sessions_prompt_is_reset_checked(self):
+        """Intent: ticket Done when 2 and Edge cases (duplicates and ordering) - a first turn
+        opened by a prompt with no origin (read as a notification turn) that starts at DC2
+        gets the reset: finding, not a continuation: one."""
+        opener = k_originless("a brief from elsewhere")
+        turns = claude.turns(self.transcript(opener, k_final(self.DRIFTED), k_user("two")))
+        self.assertEqual(turns[0].kind, shape.NOTIFICATION)
+        self.assertEqual(cr.continuation_for(claude, turns, 0), [self.FINDING])
+
+    def test_an_originless_first_turn_starting_at_dc1_is_clean(self):
+        """Intent: ticket Edge cases (boundary values) - the same first turn starting at DC1
+        has no finding of either kind. Passes before the change; guards it."""
+        turns = claude.turns(self.transcript(
+            k_originless("a brief from elsewhere"), k_final(CONDENSED_CLEAN), k_user("two")))
+        self.assertEqual(cr.continuation_for(claude, turns, 0), [])
+
+    def test_the_stop_hook_sends_back_a_first_reply_starting_at_dc2(self):
+        """Intent: ticket Done when 1 - on the Stop path, a first reply starting at DC2 gets
+        the reset: finding and exit 2. The transcript holds only the opening message."""
+        code, out, err = self.run_stop(self.DRIFTED, self.transcript(k_user("one")))
+        self.assertEqual(code, 2, err)
+        self.assertIn("  - " + self.FINDING, err)
+        self.assertEqual(out, "")
+
+    def test_the_stop_hook_passes_a_first_reply_starting_at_dc1(self):
+        """Intent: ticket Edge cases (boundary values) - on the Stop path a first reply
+        starting at DC1 is clean. Passes before the change; guards it."""
+        code, out, err = self.run_stop(CONDENSED_CLEAN, self.transcript(k_user("one")))
+        self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_the_stop_hook_gives_an_empty_transcript_no_finding(self):
+        """Characterisation: ticket Edge cases (empty or missing) - an empty transcript holds
+        no turn, so the DC2 reply is not reset-checked. Passes before the change; the
+        placeholder turn must keep it so."""
+        code, out, err = self.run_stop(self.DRIFTED, self.transcript())
+        self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_the_stop_hook_gives_an_unparseable_transcript_no_finding(self):
+        """Characterisation: ticket Edge cases (malformed) - a transcript that cannot be
+        parsed is not checked and never blocks. Passes before the change; the placeholder
+        turn must keep it so."""
+        code, out, err = self.run_stop(self.DRIFTED, self.transcript("not json", "{broken"))
+        self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_the_placeholder_for_an_empty_or_unparseable_transcript_is_marked(self):
+        """Intent: ticket Decided - the adapter marks the turn it returns for an unreadable
+        or empty transcript, so continuation_findings can tell it from a real first turn.
+        Assumes a boolean field placeholder on shape.Turn, default False."""
+        for lines in ((), ("not json", "{broken")):
+            with self.subTest(lines=lines):
+                turns = claude.turns(self.transcript(*lines))
+                self.assertEqual(len(turns), 1)
+                self.assertTrue(turns[0].placeholder)
+
+    def test_a_real_first_turn_is_not_marked_as_a_placeholder(self):
+        """Intent: ticket Decided - only the stand-in turn is marked; a real first turn is
+        not, or it would never be checked."""
+        turns = claude.turns(self.transcript(k_user("one"), k_final(CONDENSED_CLEAN)))
+        self.assertFalse(turns[0].placeholder)
+        self.assertFalse(shape.Turn(shape.OPERATOR, "", "t0").placeholder)
+
+    def test_a_placeholder_turn_is_never_reset_checked(self):
+        """Intent: ticket Decided - continuation_findings gives a placeholder turn no finding,
+        whatever its text, so an unreadable transcript never reads as a recorded pass or
+        fail."""
+        turn = shape.Turn(shape.OPERATOR, self.DRIFTED, "t0", placeholder=True)
+        self.assertEqual(shape.continuation_findings([turn], 0), [])
 
 
 class PickupId(TranscriptCase):

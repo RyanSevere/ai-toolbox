@@ -3,10 +3,11 @@
 # Path: {PROJECT_ROOT}/hooks/session-start/hook.yaml
 # Created by: Ryan Severe
 # Created: 2026-11-15
-# Last Updated: 2026-12-13
+# Last Updated: 2026-12-16
 # Description: The manifest of the session-start hook: it runs on session.start
 #              as an observer for Claude Code, and orients each new session
-#              with the response-shape rule and the role-skill step.
+#              with the response-shape rule and the role-skill step. It also
+#              keeps the checkout current, so its timeout fits a fetch.
 ################################################################################
 # ===========================================================================
 #
@@ -45,4 +46,4 @@ event: session.start
 kind: observer
 tools: [claude]
 run: ["{python}", "{hooks}/session-start/hook.py"]
-timeout: 10
+timeout: 15

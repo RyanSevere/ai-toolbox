@@ -4,10 +4,12 @@
 # Path: {PROJECT_ROOT}/.claude/hooks/session-start/hook.py
 # Created by: Ryan Severe
 # Created: 2026-11-15
-# Last Updated: 2026-11-19
+# Last Updated: 2026-12-16
 # Description: Agent hook on session.start. It orients every new session through
 #              Claude Code's SessionStart context: the response-shape rule when
-#              the repository holds it, and the role-skill step. When
+#              the repository holds it, and the role-skill step. It also keeps
+#              the checkout current: a clean checkout that is only behind its
+#              upstream is fast-forwarded, any other state gets a line. When
 #              AI_TOOLBOX_HOOKS=off it first tells the session its hooks are
 #              off. It runs while the switch is off, because it is how a session
 #              finds out. Design in hooks/README.md, "session-start".
@@ -53,9 +55,11 @@ from pathlib import Path
 
 # The shared library renders beside the hooks, in a folder next to this one.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import freshness  # noqa: E402
 import hookio  # noqa: E402
 
 NAME = "session-start"
+FETCH_TIMEOUT = 5  # seconds the checkout's fetch may take
 
 LINE = ("Agent hooks are OFF on this machine: AI_TOOLBOX_HOOKS=off is set, so no hook guards "
         "this session. Clear it to turn them back on.")
@@ -90,6 +94,12 @@ def notice(seen: dict) -> str | None:
     if has_rule(seen):
         lines.append(SHAPE_LINE)
     lines.append(ROLE_LINE)
+    raw = seen.get("raw")
+    cwd = raw.get("cwd") if isinstance(raw, dict) else None
+    if isinstance(cwd, str) and cwd:
+        line = freshness.check_and_forward(Path(cwd), FETCH_TIMEOUT)
+        if line:
+            lines.append(line)
     return "\n".join(lines)
 
 

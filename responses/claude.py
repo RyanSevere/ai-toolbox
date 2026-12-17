@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/responses/claude.py
 # Created by: Ryan Severe
 # Created: 2026-11-13
-# Last Updated: 2026-11-25
+# Last Updated: 2026-12-16
 # Description: The Claude Code adapter for the response checker.
 #              Finds the session's transcript from CLAUDE_CODE_SESSION_ID and
 #              turns its one-line-per-content-block records into Turns. A turn
@@ -296,7 +296,7 @@ def turns(path: Path) -> list[shape.Turn]:
             starts.append(i)
             kinds.append(kind)
     if not starts:
-        return [shape.Turn(shape.OPERATOR, "", "t0")]
+        return [shape.Turn(shape.OPERATOR, "", "t0", placeholder=True)]
     edges = starts + [len(records)]
     # A loaded skill stays loaded, so a reply is layer 1 or 2 when any record up to the end
     # of its turn called the skill.
