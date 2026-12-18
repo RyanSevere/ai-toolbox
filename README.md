@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/README.md
 # Created by: Ryan Severe
 # Created: 2026-11-08
-# Last Updated: 2026-11-29
+# Last Updated: 2026-12-18
 # Description: The front page of the ai-toolbox repository - what it is for,
 #              how to start a profile, how to ask for a change, a map of the
 #              repository, and how to install and test it. The design material
@@ -229,6 +229,25 @@ checkout, as a directory junction on Windows under Git Bash and a symlink
 elsewhere; nothing is copied, and removing the checkout leaves the folder
 alone. A path that is missing, absolute, contains `..` or is tracked in the
 pushed commit is refused before anything runs.
+
+A merge made on the server has no gate report. A `requires:` line in
+`.github/test-roots` turns on a test of the merged tree: the report check
+installs what the line names on a bare runner, then runs the tests gate on the
+merge. The line names one pip requirements file:
+
+```
+run: python -m unittest
+requires: tests/requirements.txt
+```
+
+The path is relative to the repository root and is read from the merge commit,
+as is the file. Only `pip install -r` on that file is run, inside a fresh
+virtual environment that the tests then use. A second `requires:` line, an
+absolute path or a `..` part is refused. A suite that needs no packages opts in
+by naming an empty requirements file. With no `requires:` line the merge is
+accepted on its parents' reports alone, and the check says the merged tree was
+not tested. A suite that cannot run on a bare Linux runner should leave the
+line out.
 
 ### A suite that runs once per pull request
 

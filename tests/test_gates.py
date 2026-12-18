@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-12-15
+# Last Updated: 2026-12-18
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote. Skips where no POSIX shell is
@@ -2751,6 +2751,101 @@ class TestDecl(unittest.TestCase):
             with self.subTest(line=line):
                 result = self.call("decl_is_directive", line)
                 self.assertNotEqual(result.returncode, 0)
+
+    def requires(self, text: str):
+        path = self.folder / "test-roots"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        return self.call("decl_requires", path.as_posix())
+
+    def refused(self, text: str, path: str | None = None) -> None:
+        result = self.requires(text)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("REFUSED", result.stdout + result.stderr)
+        if path is not None:
+            self.assertNotIn(path, result.stdout.splitlines(), "a refusal printed a usable path")
+
+    def test_a_requires_line_is_a_directive(self):
+        """Intent: the suite-requirements declaration, section A. A requires: line is a
+        directive of the tests gate, so the orphan gate does not read its path as a root."""
+        for line in ("requires: deps.txt", "requires:deps.txt", "requires: tests/deps.txt"):
+            with self.subTest(line=line):
+                result = self.call("decl_is_directive", line)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_one_requires_line_prints_its_path_alone(self):
+        """Intent: the suite-requirements declaration, section A. One requires: line gives
+        its path and nothing else, with status 0, wherever in the file the line sits."""
+        layouts = {
+            "first": "requires: deps/req.txt\ntests\nrun: echo x\n",
+            "middle": "tests\nrun: echo x\nrequires: deps/req.txt\nsrc\n",
+            "last, no newline": "tests\nrequires: deps/req.txt",
+        }
+        for name, text in layouts.items():
+            with self.subTest(layout=name):
+                result = self.requires(text)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ["deps/req.txt"])
+
+    def test_the_requires_path_is_trimmed(self):
+        """Intent: the suite-requirements declaration, section A. Leading whitespace,
+        trailing whitespace and a carriage return are not part of the path."""
+        result = self.requires("tests\n   requires:   deps.txt \t \r\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["deps.txt"])
+
+    def test_no_requires_line_prints_nothing_and_succeeds(self):
+        """Intent: the suite-requirements declaration, section A. A file with no requires:
+        line declares no requirements: no output, status 0. Status 0 also proves the
+        reader exists, so a missing one, which is non-zero, does not pass this."""
+        result = self.requires("tests\nrun: echo x\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_a_commented_requires_line_is_none(self):
+        """Intent: the suite-requirements declaration, section A. A commented requires:
+        line is no declaration, as a commented run: line is no command."""
+        result = self.requires("tests\n# requires: deps.txt\n  # requires: other.txt\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_a_second_requires_line_is_refused(self):
+        """Intent: the suite-requirements declaration, section A. Two requires: lines are
+        refused, even when they are the same line, naming REFUSED, with a non-zero status
+        and no path printed as an answer."""
+        for name, text, path in (
+                ("different", "requires: a.txt\nrequires: b.txt\n", "a.txt"),
+                ("identical", "requires: a.txt\ntests\nrequires: a.txt\n", "a.txt")):
+            with self.subTest(second=name):
+                self.refused(text, path)
+
+    def test_an_empty_requires_value_is_refused(self):
+        """Intent: the suite-requirements declaration, section A. A requires: line with no
+        path is refused: a declaration that names nothing is not the same as none."""
+        for text in ("requires:\n", "requires:    \t\n", "tests\nrequires: \r\n"):
+            with self.subTest(text=text):
+                self.refused(text)
+
+    def test_an_absolute_requires_path_is_refused(self):
+        """Intent: the suite-requirements declaration, section A. The file is read from
+        the commit, so a path that leaves the repository is refused, in the POSIX form and
+        in both Windows drive forms."""
+        for path in ("/x", "C:/x", "C:\\x"):
+            with self.subTest(path=path):
+                self.refused(f"requires: {path}\n", path)
+
+    def test_a_requires_path_with_a_dotdot_part_is_refused(self):
+        """Intent: the suite-requirements declaration, section A. A path with a .. part
+        is refused, at the start or inside."""
+        for path in ("../x", "a/../x"):
+            with self.subTest(path=path):
+                self.refused(f"requires: {path}\n", path)
+
+    def test_dots_inside_a_name_are_not_a_dotdot_part(self):
+        """Intent: the suite-requirements declaration, section A. a..b.txt has no .. part,
+        so it is accepted."""
+        result = self.requires("requires: a..b.txt\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["a..b.txt"])
 
 
 class Lane(PrePushCase):
