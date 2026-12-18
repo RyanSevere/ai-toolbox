@@ -14,8 +14,12 @@
 #              requirements file is installed into a fresh virtual environment
 #              under $RUNNER_TEMP, and only that command is run from the
 #              declaration. The environment's bin directory is added to
-#              $GITHUB_PATH last, once the install has succeeded. With no
-#              declaration file or no 'requires:' line nothing is installed. A
+#              $GITHUB_PATH last, once the install has succeeded, and
+#              'declared=yes' is then written to $GITHUB_OUTPUT: a requires:
+#              line is what turns the merge test on, and nothing is written
+#              there in any other case. With no declaration file or no
+#              'requires:' line nothing is installed, and the output says the
+#              merged tree will not be tested. A
 #              refusal by the reader, a file that is not in the commit, a
 #              failed environment or a failed install fails the step.
 #              Values arrive through the environment, never the script text.
@@ -60,6 +64,7 @@ set -eu
 : "${GATE_CONFIG:?GATE_CONFIG is required}"
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
 : "${GITHUB_PATH:?GITHUB_PATH is required}"
+: "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
 
 if [ ! -f "$GATE_CONFIG" ]; then
   echo "REFUSED: gate-config $GATE_CONFIG cannot be read, so the declaration cannot be found."
@@ -98,7 +103,7 @@ fi
 
 declaration="$tree/$config_dir/test-roots"
 if [ ! -f "$declaration" ]; then
-  echo "No $config_dir/test-roots in $SHA: nothing to install."
+  echo "No $config_dir/test-roots in $SHA: nothing to install, and the merged tree will not be tested."
   exit 0
 fi
 
@@ -110,7 +115,7 @@ if ! requirements="$(decl_requires "$declaration")"; then
   exit 1
 fi
 if [ -z "$requirements" ]; then
-  echo "No requires: line in $config_dir/test-roots: nothing to install."
+  echo "No requires: line in $config_dir/test-roots: nothing to install, and the merged tree will not be tested."
   exit 0
 fi
 
@@ -133,5 +138,7 @@ if ! "$venv/bin/python" -m pip install -r "$tree/$requirements"; then
 fi
 
 echo "$venv/bin" >> "$GITHUB_PATH"
+# The line that turns the merge test on: the steps that follow run the tests gate only for it.
+echo "declared=yes" >> "$GITHUB_OUTPUT"
 echo "Installed $requirements; $venv/bin is on the path for the steps that follow."
 exit 0

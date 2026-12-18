@@ -486,8 +486,9 @@ def run_merge_cover(sha: str, gates: Path, before: str = "", rerun: Path | None 
         return 1
     # Covered parents and a clean merge say nothing about the merged tree itself. When the
     # caller ran the tests gate on it and passes the verdicts, they must show a pass. The
-    # action does so: it installs what the profile's requires: line declares, runs the tests
-    # gate on the merge, and passes the verdicts here.
+    # action does so only when the profile's requires: line turned the merge test on: it
+    # installs what the line declares, runs the tests gate on the merge, and passes the
+    # verdicts here. Without that line it passes none, and the merge stands on its parents.
     if rerun is not None:
         tested, test_why = merge_tested(load_rerun_verdicts(rerun, ["tests"]))
         if not tested:
