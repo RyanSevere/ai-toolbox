@@ -63,9 +63,9 @@ import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from functools import partial
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -3272,7 +3272,7 @@ def _check_retry_safe(repo: Path, branch: str, rendered: Callable[[], set[str]],
     if foreign:
         raise SyncError(f"{foreign} commit(s) ahead of its upstream that the rollout did not make")
     base = git_at(repo, "merge-base", "HEAD", "@{u}").strip()
-    new_paths = set(git_at(repo, "diff", "--name-only", base, "@{u}").splitlines())
+    new_paths = set(git_at(repo, "diff", "--name-only", "--no-renames", base, "@{u}").splitlines())
     touched = sorted(new_paths & rendered())
     if touched:
         raise SyncError("the new upstream commits touch rendered path(s): " + ", ".join(touched))
@@ -3331,12 +3331,18 @@ def push_with_retry(repo: Path, timeout: float, branch: str, rendered: Callable[
         git_at(repo, "rebase", "@{u}")
     except SyncError as exc:
         try:
+            unmerged = git_at(repo, "diff", "--name-only", "--diff-filter=U").split()
+            what = (f"the rebase hit a conflict in {', '.join(unmerged)} ({exc})" if unmerged
+                    else f"the rebase failed ({exc})")
+        except SyncError as read_exc:
+            what = f"the rebase failed ({exc}); the cause could not be read: {read_exc}"
+        try:
             git_at(repo, "rebase", "--abort")
             how = "the rebase was aborted and the commit is as it was"
         except SyncError as abort_exc:
             how = f"aborting the rebase failed too, so the checkout may be mid-rebase: {abort_exc}"
-        raise SyncError(f"the push was rejected, then the rebase hit a conflict ({exc}); "
-                        f"{how}; last rejection: {first}") from exc
+        raise SyncError(f"the push was rejected, then {what}; {how}; "
+                        f"last rejection: {first}") from exc
     try:
         return push_target(repo, timeout)
     except PushRejected as second:
@@ -3345,6 +3351,9 @@ def push_with_retry(repo: Path, timeout: float, branch: str, rendered: Callable[
         except SyncError as exc:
             raise _retry_failure("lost the race twice", exc, second) from exc
         raise _branch_push_to_pull_request(repo, timeout, branch, second) from second
+    except SyncError as exc:
+        raise SyncError(f"lost the race once and rebased, then {exc}; "
+                        f"first rejection: {first}") from exc
 
 
 def total_memory() -> int | None:
