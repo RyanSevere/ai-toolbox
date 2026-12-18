@@ -970,7 +970,11 @@ STUB_VENV_TOOL = """#!/bin/sh
 printf 'venv-%s %s\\n' "$(basename "$0")" "$*" >> "$STUB_LOG"
 prev=""
 for arg in "$@"; do
-  if [ "$prev" = "-r" ]; then cp "$arg" "$STUB_DIR/seen-requirements"; fi
+  if [ "$prev" = "-r" ]; then
+    cp "$arg" "$STUB_DIR/seen-requirements"
+    sibling="$(dirname "$arg")/base.txt"
+    if [ -f "$sibling" ]; then cp "$sibling" "$STUB_DIR/seen-sibling"; fi
+  fi
   prev="$arg"
 done
 if [ "${STUB_PIP_STATUS:-0}" != "0" ]; then
@@ -1153,6 +1157,20 @@ class RequiresInstall(unittest.TestCase):
         ran = self.install(sha)
         self.assertEqual(ran.returncode, 0, self.said(ran))
         self.assertEqual(self.seen(), "alpha==1\n")
+
+    def test_the_file_given_to_pip_sits_among_its_commit_neighbours(self):
+        """Intent: the suite-requirements declaration, section B. A requirements file may
+        include a sibling with -r or -c, which pip resolves beside the including file, so
+        that sibling is the commit's, not what a different checkout holds."""
+        sha = self.declare("requires: deps/req.txt",
+                           files={"deps/req.txt": "-r base.txt\n", "deps/base.txt": "alpha==1\n"})
+        self.put("deps/base.txt", "beta==2\n")
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(len(self.pip_runs()), 1, self.calls())
+        sibling = self.stubs / "seen-sibling"
+        self.assertTrue(sibling.exists(), "no base.txt beside the file pip was given")
+        self.assertEqual(sibling.read_text(encoding="utf-8"), "alpha==1\n")
 
     def test_the_reader_is_the_one_beside_the_gate_config(self):
         """Intent: the suite-requirements declaration, section B. The reader is sourced from
