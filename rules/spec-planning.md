@@ -84,6 +84,11 @@ the spec gate does not check:
 Record the outcome as a comment on the ticket, with the date. Do not record it in a
 document.
 
+The `ticket-review` skill is a second, separate review. A read-only reviewer who has not
+seen the conversation reads the ticket against the code for sense: whether a builder
+could build it, and whether it lands in the right place. It does not repeat this review,
+and this review does not replace it. A ticket passes both before it is marked ready.
+
 ---
 
 ## Scale the ceremony
