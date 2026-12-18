@@ -305,6 +305,46 @@ class PushRetry(RaceFixture):
         self.assertEqual(run_git(self.repo, "rev-parse", "refs/heads/main"), self.head)
         self.assertEqual(self.hook_runs(), 1)
 
+    def test_a_renamed_rendered_path_stops_the_target(self) -> None:
+        """Intent: the rollout retry spec, Change item 3 - a rendered path that the new
+        upstream commits rename away counts as touched, under its old name: the target
+        stops and names it, even though a rebase would follow the rename and succeed."""
+        run_git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+        lines = "".join(f"line {i}\n" for i in range(1, 11))
+        (self.repo / "rules" / "a.md").write_text(lines, encoding="utf-8")
+        run_git(self.repo, "commit", "-am", "longer base")
+        run_git(self.repo, "push", "-q", "origin", "main")
+        run_git(self.other, "pull", "-q")
+        (self.repo / "rules" / "a.md").write_text(lines.replace("line 5", "line five"),
+                                                  encoding="utf-8")
+        run_git(self.repo, "commit", "-am", "Sync rules: core", "-m", "From src@abc1234.")
+        head = self.head_now()
+        self.install_hook({1: (
+            'git -C "$O" mv rules/a.md rules/moved.md\n'
+            f'git -C "$O" {" ".join(IDENTITY)} commit -q -m "rename $n"\n'
+            'git -C "$O" push -q origin main\n')})
+        with self.assertRaises(sync.SyncError) as ctx:
+            self.retry()
+        self.assertNotIsInstance(ctx.exception, sync.NeedsPullRequest)
+        self.assertIn("rules/a.md", str(ctx.exception))
+        self.assertEqual(self.head_now(), head)
+        self.assertEqual(self.hook_runs(), 1)
+        self.assertNotIn("Sync rules: core",
+                         run_git(self.remote, "log", "refs/heads/main", "--format=%s"))
+        self.assertEqual(self.remote_branches(), [])
+
+    def test_a_gate_refusal_after_the_rebase_says_the_race_was_lost_first(self) -> None:
+        """Intent: the rollout retry spec, Change item 1 - a gate that refuses the
+        second push is still a refusal, not retried, and the failure says the first push
+        lost a race so the report does not read as a plain refusal."""
+        self.install_hook({1: self.move("app/1.txt"), 2: "exit 1\n"})
+        with self.assertRaises(sync.SyncError) as ctx:
+            self.retry()
+        self.assertNotIsInstance(ctx.exception, sync.NeedsPullRequest)
+        self.assertIn("lost the race once", str(ctx.exception))
+        self.assertEqual(self.hook_runs(), 2)
+        self.assertEqual(self.remote_branches(), [])
+
     def test_a_failed_branch_push_is_a_failure(self) -> None:
         """Intent: the rollout retry spec, Change item 5 - if the branch push fails the
         target is FAILED, not reported as needing a pull request."""
