@@ -214,7 +214,9 @@ class Findings(Skill):
         design, and the brief says this review does not want a proposed fix."""
         self.says(r"names? gaps", r"(does not|do not|doesn't|not) design",
                   r"(does not|do not|doesn't) want (a|any) (proposed )?fix"
-                  r"|(no|not) (a )?proposed fix|(not|never) propos\w+ (a )?fix")
+                  r"|(no|not) (a )?proposed fix|(not|never) propos\w+ (a )?fix"
+                  r"|proposed fix.{0,120}(does not want|wants none|not wanted)"
+                  r"|wants no proposed fix")
 
     def test_the_session_picks_the_smallest_fix_and_cutting_is_valid(self):
         """Intent: the ticket's Decided, fifth ruling - the ticket's session picks the
@@ -379,7 +381,8 @@ class Batch(Skill):
     def test_an_empty_queue_is_reported_as_nothing_to_review(self):
         """Intent: the ticket's Edge cases, empty or missing - an empty queue is reported as
         "nothing to review"."""
-        self.says(r"nothing to review")
+        self.says(r"(empty queue|queue is empty).{0,80}nothing to review"
+                  r"|nothing to review.{0,80}(empty queue|queue is empty)")
 
     def test_the_state_is_the_comment_so_a_batch_that_stops_halfway_loses_nothing(self):
         """Intent: the ticket's Edge cases, state across runs - the state is the comment on
