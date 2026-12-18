@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/skills/spec-gate/spec_gate.py
 # Created by: Ryan Severe
 # Created: 2026-11-06
-# Last Updated: 2026-12-12
+# Last Updated: 2026-12-18
 # Description: Refuses a spec - a ticket body or a factory SPEC.md - that is not in
 #              the spec format, naming every rule it breaks. Exit 0 passes, 1
 #              refuses, 2 could not check.
@@ -56,7 +56,7 @@ OK, REFUSED, UNCHECKED = 0, 1, 2
 
 REQUIRED = ("Problem", "Decided", "Touches", "Edge cases", "Done when", "Verify",
             "Verification class", "Escalate when", "Out of scope", "Open questions")
-TICKET_REQUIRED = ("Steps",)
+TICKET_REQUIRED = ("Steps", "Structure")
 OPTIONAL = ("Structure",)
 STRUCTURE_LINES = ("Lands in", "Moves")
 ALIASES = {"fix": "Decided"}
@@ -81,8 +81,8 @@ PLACEHOLDER_LINE = ("?", "...", "\u2026")
 
 
 def sections(text: str) -> tuple[dict[str, list[str]], list[str]]:
-    """The bodies of the required sections, of the sections ticket mode also requires and of
-    the optional Structure section, each in the order given, and the Found note's lines.
+    """The bodies of the required sections and of the sections ticket mode also requires
+    (Steps and Structure), each in the order given, and the Found note's lines.
 
     A section runs to the next `##` heading, or to a Found note, which closes a ticket
     body. A Found note leads with its date; a line that only starts with the word is
@@ -217,6 +217,8 @@ def content(name: str, body: str) -> list[tuple[str, str]]:
         return touches_format(body)
     if name == "Edge cases":
         return edge_cases(body)
+    if name == "Structure":
+        return structure(body)
     if name == "Steps" and not CHECKBOX.search(body):
         return [("steps-checklist", "Steps has no `- [ ]` item")]
     if name == "Verification class" and body.strip().strip("`") not in CLASSES:
@@ -252,13 +254,14 @@ def check(text: str, mode: str) -> list[tuple[str, str]]:
                 out.append(("empty-section", name))
             else:
                 out.extend(content(name, body))
-    for body in found.get("Structure", []):
-        if not body.strip():
-            out.append(("empty-section", "Structure"))
-        else:
-            out.extend(structure(body))
-    if len(found.get("Structure", [])) > 1:
-        out.append(("duplicate-section", "Structure"))
+    if mode == "spec":
+        for body in found.get("Structure", []):
+            if not body.strip():
+                out.append(("empty-section", "Structure"))
+            else:
+                out.extend(structure(body))
+        if len(found.get("Structure", [])) > 1:
+            out.append(("duplicate-section", "Structure"))
     out.extend(("placeholder", line) for line in placeholders(text))
     return out
 
@@ -268,7 +271,8 @@ def main(argv: list[str] | None = None) -> int:
                                                  "format. Exit 0 passes, 1 refuses, 2 could "
                                                  "not check.")
     parser.add_argument("--mode", required=True, choices=MODES,
-                        help="ticket requires Severity, Found and a Steps checklist; spec does not")
+                        help="ticket requires Severity, Found, a Steps checklist and a Structure "
+                             "section; spec does not")
     parser.add_argument("path", type=Path)
     args = parser.parse_args(argv)
     try:
