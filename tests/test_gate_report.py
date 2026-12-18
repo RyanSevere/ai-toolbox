@@ -94,20 +94,6 @@ class GateList(unittest.TestCase):
         action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
         self.assertEqual(action["inputs"]["gate-config"]["default"], gr.DEFAULT_GATE_CONFIG_FILE)
 
-    def test_the_no_report_path_does_not_yet_run_the_tests_gate(self):
-        """Intent: the operator's ruling to withdraw the merge-commit test run until a
-        profile can declare what its suite needs on a bare runner. On its first real run
-        the runner could not import the profile's test dependencies, so every server-side
-        merge was refused. The no-report path runs no tests gate and passes no verdicts."""
-        action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
-        steps = action["runs"]["steps"]
-        runs = [s for s in steps if s.get("env", {}).get("RERUN_GATES")]
-        self.assertEqual(runs, [], "no step runs a gate by name on the no-report path")
-        covers = [s for s in steps if "--merge-cover" in s.get("run", "")]
-        self.assertEqual(len(covers), 1)
-        call = covers[0]["run"].split("--merge-cover")[1].split("2>&1")[0]
-        self.assertNotIn("--rerun", call)
-
     NO_REPORT = "steps.fetch.outputs.found != 'yes'"
 
     def steps(self) -> list[dict]:
