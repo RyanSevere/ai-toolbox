@@ -49,6 +49,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -115,12 +116,16 @@ class GateList(unittest.TestCase):
         self.assertEqual(installs[0].get("id"), "requires")
 
     def test_one_step_runs_the_tests_gate_on_the_no_report_path(self):
-        """Intent: the suite-requirements declaration, section C. Exactly one step runs
-        rerun.sh for the tests gate by name, and only when no report was found."""
+        """Intent: the opt-in ruling, section C. Exactly one step runs rerun.sh for the tests
+        gate by name, and only when no report was found AND the install step declared a
+        requirements file: both conditions, joined with &&, in either order."""
         runs = [s for s in self.steps() if s.get("env", {}).get("RERUN_GATES") == "tests"]
         self.assertEqual(len(runs), 1)
         self.assertIn("rerun.sh", runs[0]["run"])
-        self.assertEqual(runs[0].get("if"), self.NO_REPORT)
+        condition = str(runs[0].get("if"))
+        parts = sorted(re.sub(r"\s+", "", part) for part in condition.split("&&"))
+        self.assertEqual(parts, sorted(["steps.fetch.outputs.found!='yes'",
+                                        "steps.requires.outputs.declared=='yes'"]), condition)
 
     def test_the_install_comes_before_the_tests_gate_and_the_tests_gate_before_the_cover(self):
         """Intent: the suite-requirements declaration, section C. The packages are in
@@ -136,14 +141,6 @@ class GateList(unittest.TestCase):
             self.assertEqual(len(found), 1, f"{name}: {found}")
         self.assertLess(where["install"][0], where["tests"][0])
         self.assertLess(where["tests"][0], where["cover"][0])
-
-    def test_the_merge_cover_call_passes_the_rerun_verdicts(self):
-        """Intent: the suite-requirements declaration, section C. The cover is given the
-        verdicts file, so a merge whose tree fails its tests is refused."""
-        covers = [s for s in self.steps() if "--merge-cover" in s.get("run", "")]
-        self.assertEqual(len(covers), 1)
-        call = covers[0]["run"].split("--merge-cover")[1].split("2>&1")[0]
-        self.assertIn("--rerun", call)
 
     def test_no_step_continues_on_error(self):
         """Intent: the suite-requirements declaration, section C. A failed install fails
@@ -172,6 +169,144 @@ class GateList(unittest.TestCase):
     def test_empty_file_refuses(self):
         with self.assertRaises(gr.ReportError):
             gr.load_required_gates(self.file("# nothing but a comment\n"))
+
+
+def _bash() -> str | None:
+    shell = shutil.which("sh")
+    if shell:
+        beside = Path(shell).parent / ("bash.exe" if sys.platform == "win32" else "bash")
+        if beside.exists():
+            return str(beside)
+    return shutil.which("bash")
+
+
+BASH = _bash()
+
+# A python3 that logs its arguments, says something, and exits as the test chose.
+STUB_COVER = """#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_LOG"
+echo "stub says: checked"
+if [ "${STUB_STATUS:-0}" != "0" ]; then
+  echo "stub says: refused"
+  exit "$STUB_STATUS"
+fi
+exit 0
+"""
+
+
+@unittest.skipUnless(BASH, "needs bash to run the check step's own script")
+class NoReportCheckStep(unittest.TestCase):
+    """The check step's own script, from action.yml, run with bash and a stub python3."""
+
+    DECLARED = "${{ steps.requires.outputs.declared }}"
+    FOUND = "${{ steps.fetch.outputs.found }}"
+
+    def setUp(self):
+        action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
+        steps = [s for s in action["runs"]["steps"] if "--merge-cover" in s.get("run", "")]
+        self.assertEqual(len(steps), 1)
+        self.step = steps[0]
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.log = self.work / "stub.log"
+        with open(self.work / "python3", "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(STUB_COVER)
+        (self.work / "python3").chmod(0o755)
+
+    def run_step(self, found: str, declared: bool, status: int = 0):
+        import os
+        env = {}
+        for key, value in self.step.get("env", {}).items():
+            if str(value) == self.FOUND:
+                env[key] = found
+            elif str(value) == self.DECLARED:
+                env[key] = "yes" if declared else ""
+            else:
+                env[key] = f"value-of-{key}"
+        names = [k for k, v in self.step.get("env", {}).items() if str(v) == self.DECLARED]
+        self.assertEqual(len(names), 1, "the declared output reaches the step through env")
+        full = {**_clean_env(), **env, "GITHUB_ACTION_PATH": self.work.as_posix(),
+                "RUNNER_TEMP": self.work.as_posix(), "STUB_LOG": self.log.as_posix(),
+                "STUB_STATUS": str(status)}
+        full["PATH"] = os.pathsep.join(
+            [str(self.work), str(Path(BASH).parent), full.get("PATH", "")])
+        return subprocess.run([BASH, "-c", self.step["run"]], env=full, capture_output=True,
+                              text=True, timeout=60)
+
+    def calls(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def said(self, ran) -> str:
+        return ran.stdout + ran.stderr
+
+    def test_the_declared_output_reaches_the_step_through_env_not_the_script_text(self):
+        """Intent: the opt-in ruling, section C. The check step receives the install step's
+        declared output in its env, never as an expression inside the script text."""
+        self.assertNotIn("steps.requires", self.step["run"])
+        self.assertIn(self.DECLARED, [str(v) for v in self.step.get("env", {}).values()])
+
+    def test_a_declared_merge_passes_the_verdicts_and_is_not_called_untested(self):
+        """Intent: the opt-in ruling, section C. With no report and a declaration, the cover
+        is called with --rerun <RUNNER_TEMP>/rerun.txt, and an accepted merge's output does
+        not say the merged tree was not tested."""
+        ran = self.run_step("no", declared=True)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("--merge-cover", calls[0])
+        self.assertIn(f"--rerun {self.work.as_posix()}/rerun.txt", calls[0])
+        self.assertNotRegex(self.said(ran), r"(?i)not tested")
+
+    def test_an_undeclared_merge_is_called_without_the_verdicts_and_says_it_was_untested(self):
+        """Intent: the opt-in ruling, section C. With no report and no declaration, the
+        cover is called without --rerun, as released today, and an accepted merge's output
+        says the merged tree was not tested."""
+        ran = self.run_step("no", declared=False)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("--merge-cover", calls[0])
+        self.assertNotIn("--rerun", calls[0])
+        self.assertRegex(self.said(ran), r"(?i)not tested")
+
+    def test_a_declared_merge_the_cover_refuses_is_refused(self):
+        """Intent: the opt-in ruling, section C. A refusal by the cover on a declared merge
+        fails the step, with the REFUSED text and the cover's own words."""
+        ran = self.run_step("no", declared=True, status=1)
+        self.assertNotEqual(ran.returncode, 0, self.said(ran))
+        self.assertIn("REFUSED", self.said(ran))
+        self.assertIn("stub says: refused", self.said(ran))
+        self.assertIn("--rerun", "".join(self.calls()))
+
+    def test_an_undeclared_merge_the_cover_refuses_is_refused(self):
+        """Intent: the opt-in ruling, section C. A refusal by the cover on an undeclared
+        merge fails the step the same way, and still without --rerun."""
+        ran = self.run_step("no", declared=False, status=1)
+        self.assertNotEqual(ran.returncode, 0, self.said(ran))
+        self.assertIn("REFUSED", self.said(ran))
+        self.assertIn("stub says: refused", self.said(ran))
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("--merge-cover", calls[0])
+        self.assertNotIn("--rerun", calls[0])
+
+    def test_with_a_report_the_call_is_the_same_declared_or_not(self):
+        """Intent: the opt-in ruling, section C. With a report found, the check validates
+        the report, with the verdicts file, and the declared output makes no difference."""
+        seen = []
+        for declared in (True, False):
+            with self.subTest(declared=declared):
+                self.log.unlink(missing_ok=True)
+                ran = self.run_step("yes", declared=declared)
+                self.assertEqual(ran.returncode, 0, self.said(ran))
+                calls = self.calls()
+                self.assertEqual(len(calls), 1, calls)
+                self.assertIn("--report", calls[0])
+                self.assertIn("--rerun", calls[0])
+                self.assertNotIn("--merge-cover", calls[0])
+                seen.append(calls)
+        if len(seen) == 2:
+            self.assertEqual(seen[0], seen[1])
 
 
 class Parsing(unittest.TestCase):
