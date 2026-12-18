@@ -579,6 +579,48 @@ class StructureSection(unittest.TestCase):
         stays optional in spec mode."""
         self.assertEqual(refusals(SPEC), [])
 
+    def test_a_ticket_with_no_structure_section_is_refused_once(self):
+        """Intent: the ticket's Done when - a ticket with no `## Structure` is refused as
+        `missing-section: Structure`, and by nothing else."""
+        text = without_section(TICKET, "Structure")
+        self.assertEqual(refusals(text, "ticket"), [("missing-section", "Structure")])
+
+    def test_an_empty_or_repeated_structure_section_in_a_ticket_is_refused_once(self):
+        """Intent: the ticket's Done when - an empty or repeated section is refused once.
+        Passes before the change; it guards against reporting the one fault twice when the
+        section becomes required."""
+        both = f"{self.LANDS}\n{self.MOVES}"
+        cases = (("empty", ("",), ("empty-section", "Structure")),
+                 ("repeated", (both, both), ("duplicate-section", "Structure")))
+        for name, bodies, expected in cases:
+            with self.subTest(case=name):
+                found = refusals(self.with_structure(TICKET, *bodies), "ticket")
+                self.assertEqual([f for f in found if "Structure" in f[1]], [expected])
+
+    def test_no_source_still_calls_the_section_optional_for_a_ticket(self):
+        """Intent: the ticket's Done when - the spec gate's procedure and the structure
+        rule no longer say the section is optional, never refused or not yet required."""
+        procedure = " ".join((ROOT / "skills" / "spec-gate" / "procedure.md")
+                             .read_text(encoding="utf-8").split()).casefold()
+        rule = " ".join((ROOT / "rules" / "spec-structure.md")
+                        .read_text(encoding="utf-8").split()).casefold()
+        for name, text, stale in (
+                ("procedure", procedure, ("a missing one is never refused",
+                                          "becomes required in a later release")),
+                ("rule", rule, ("does not yet require it",))):
+            for phrase in stale:
+                with self.subTest(source=name, phrase=phrase):
+                    self.assertNotIn(phrase, text)
+
+    def test_the_procedure_says_the_section_is_required_in_ticket_mode(self):
+        """Intent: the ticket's Decided - `## Structure` becomes required in ticket mode,
+        and spec mode keeps it optional; the procedure says both."""
+        text = " ".join((ROOT / "skills" / "spec-gate" / "procedure.md")
+                        .read_text(encoding="utf-8").split()).casefold()
+        self.assertRegex(text, r"structure[^.]{0,200}required[^.]{0,120}ticket mode"
+                               r"|ticket mode[^.]{0,200}structure[^.]{0,120}required")
+        self.assertRegex(text, r"spec mode[^.]{0,120}optional|optional[^.]{0,120}spec mode")
+
     def test_both_lines_with_text_pass(self):
         """Intent: the structure ticket's Edge cases - a section with exactly the two lines
         passes. Passes before the check exists; it guards the boundary so the new rule
