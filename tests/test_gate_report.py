@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_gate_report.py
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-18
 # Description: Covers the exit criteria of the gate report check plus the ways a
 #              report can be present and still worthless. Every case asserts
 #              that the answer is a refusal rather than a pass, because the
@@ -107,6 +107,57 @@ class GateList(unittest.TestCase):
         self.assertEqual(len(covers), 1)
         call = covers[0]["run"].split("--merge-cover")[1].split("2>&1")[0]
         self.assertNotIn("--rerun", call)
+
+    NO_REPORT = "steps.fetch.outputs.found != 'yes'"
+
+    def steps(self) -> list[dict]:
+        action = yaml.safe_load((ACTION / "action.yml").read_text(encoding="utf-8"))
+        return action["runs"]["steps"]
+
+    def test_one_step_installs_the_declared_requirements_on_the_no_report_path(self):
+        """Intent: the suite-requirements declaration, section C. Exactly one step runs
+        requires.sh, and only when no report was found."""
+        installs = [s for s in self.steps() if "requires.sh" in s.get("run", "")]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(installs[0].get("if"), self.NO_REPORT)
+
+    def test_one_step_runs_the_tests_gate_on_the_no_report_path(self):
+        """Intent: the suite-requirements declaration, section C. Exactly one step runs
+        rerun.sh for the tests gate by name, and only when no report was found."""
+        runs = [s for s in self.steps() if s.get("env", {}).get("RERUN_GATES") == "tests"]
+        self.assertEqual(len(runs), 1)
+        self.assertIn("rerun.sh", runs[0]["run"])
+        self.assertEqual(runs[0].get("if"), self.NO_REPORT)
+
+    def test_the_install_comes_before_the_tests_gate_and_the_tests_gate_before_the_cover(self):
+        """Intent: the suite-requirements declaration, section C. The packages are in
+        place before the suite runs, and the verdicts exist before the cover reads them."""
+        steps = self.steps()
+        where = {
+            "install": [i for i, s in enumerate(steps) if "requires.sh" in s.get("run", "")],
+            "tests": [i for i, s in enumerate(steps)
+                      if s.get("env", {}).get("RERUN_GATES") == "tests"],
+            "cover": [i for i, s in enumerate(steps) if "--merge-cover" in s.get("run", "")],
+        }
+        for name, found in where.items():
+            self.assertEqual(len(found), 1, f"{name}: {found}")
+        self.assertLess(where["install"][0], where["tests"][0])
+        self.assertLess(where["tests"][0], where["cover"][0])
+
+    def test_the_merge_cover_call_passes_the_rerun_verdicts(self):
+        """Intent: the suite-requirements declaration, section C. The cover is given the
+        verdicts file, so a merge whose tree fails its tests is refused."""
+        covers = [s for s in self.steps() if "--merge-cover" in s.get("run", "")]
+        self.assertEqual(len(covers), 1)
+        call = covers[0]["run"].split("--merge-cover")[1].split("2>&1")[0]
+        self.assertIn("--rerun", call)
+
+    def test_no_step_continues_on_error(self):
+        """Intent: the suite-requirements declaration, section C. A failed install fails
+        the action and so refuses the merge. It guards a property that already holds."""
+        steps = self.steps()
+        self.assertGreater(len(steps), 0)
+        self.assertEqual([s for s in steps if "continue-on-error" in s], [])
 
     def file(self, text: str) -> Path:
         handle = tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n")
@@ -906,6 +957,294 @@ class RerunAgainstARealCore(unittest.TestCase):
         ran = self.rerun(sha, self.config(), RERUN_GATES="no-such-gate")
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("no-such-gate", ran.stdout + ran.stderr)
+
+
+# The stand-in for python3 on PATH. It logs every call. On `-m venv <dir>` it makes <dir>/bin with
+# python, python3 and pip, each a copy of the venv tool below, and makes no real environment.
+STUB_PYTHON3 = """#!/bin/sh
+printf 'python3 %s\\n' "$*" >> "$STUB_LOG"
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  if [ "${STUB_VENV_STATUS:-0}" != "0" ]; then
+    echo "stub venv failure" >&2
+    exit "$STUB_VENV_STATUS"
+  fi
+  for dir; do :; done
+  printf 'VENV-DIR %s\\n' "$dir" >> "$STUB_LOG"
+  mkdir -p "$dir/bin" || exit 1
+  for tool in python python3 pip; do
+    cp "$STUB_DIR/venv-tool" "$dir/bin/$tool" && chmod +x "$dir/bin/$tool" || exit 1
+  done
+fi
+exit 0
+"""
+
+# What runs inside the stub venv, whichever of the three names the script uses. It logs the call,
+# keeps a copy of the file after -r, and exits with the status the test chose.
+STUB_VENV_TOOL = """#!/bin/sh
+printf 'venv-%s %s\\n' "$(basename "$0")" "$*" >> "$STUB_LOG"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-r" ]; then cp "$arg" "$STUB_DIR/seen-requirements"; fi
+  prev="$arg"
+done
+if [ "${STUB_PIP_STATUS:-0}" != "0" ]; then
+  echo "ERROR: stub pip failure" >&2
+  exit "$STUB_PIP_STATUS"
+fi
+exit 0
+"""
+
+# A pip found on PATH outside any venv: reaching it is the fault the tests look for.
+STUB_OUTER_PIP = """#!/bin/sh
+printf 'outer-pip %s\\n' "$*" >> "$STUB_LOG"
+exit 0
+"""
+
+FAKE_READER = """decl_requires() { echo fake-reqs.txt; }
+decl_is_directive() { return 1; }
+"""
+
+
+@unittest.skipUnless(shutil.which("sh") and shutil.which("git"), "needs sh and git")
+class RequiresInstall(unittest.TestCase):
+    """requires.sh installs the requirements a profile declares into a venv, from the commit.
+    A stub python3 stands first on PATH: no network, and no real pip."""
+
+    def git(self, *args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.test",
+             "-c", "commit.gpgsign=false", *args],
+            cwd=self.repo, capture_output=True, text=True, env=_clean_env(), check=True)
+        return done.stdout.strip()
+
+    def put(self, name: str, text: str) -> None:
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+
+    def commit(self, files: dict[str, str]) -> str:
+        for name, text in files.items():
+            self.put(name, text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change")
+        return self.git("rev-parse", "HEAD")
+
+    def declare(self, *lines: str, files: dict[str, str] | None = None) -> str:
+        text = "".join(f"{line}\n" for line in ("tests", *lines))
+        return self.commit({".github/test-roots": text, **(files or {})})
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.repo = self.work / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.temp = self.work / "temp"
+        self.temp.mkdir()
+        self.stubs = self.work / "stubs"
+        self.stubs.mkdir()
+        for name, text in (("python3", STUB_PYTHON3), ("venv-tool", STUB_VENV_TOOL),
+                           ("pip", STUB_OUTER_PIP), ("pip3", STUB_OUTER_PIP)):
+            with open(self.stubs / name, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+            (self.stubs / name).chmod(0o755)
+        self.log = self.work / "stub.log"
+        self.github_path = self.work / "github-path"
+        self.github_path.write_text("existing\n", encoding="utf-8")
+        # A profile: a gate-config and the reader beside it, the way sync renders them.
+        reader = (ROOT / "githooks" / "lib" / "test_decl.sh").read_text(encoding="utf-8")
+        self.commit({".githooks/gate-config": "config-dir=.github\ndeploy-branch=main\n",
+                     ".githooks/lib/test_decl.sh": reader})
+
+    def install(self, sha: str, config: str = ".githooks/gate-config", **extra: str):
+        import os
+        shell = shutil.which("sh")
+        env = {**_clean_env(), "SHA": sha, "GATE_CONFIG": config,
+               "RUNNER_TEMP": self.temp.as_posix(), "GITHUB_PATH": self.github_path.as_posix(),
+               "STUB_LOG": self.log.as_posix(), "STUB_DIR": self.stubs.as_posix(), **extra}
+        env["PATH"] = os.pathsep.join(
+            [str(self.stubs), str(Path(shell).parent), env.get("PATH", "")])
+        return subprocess.run([shell, str(ACTION / "requires.sh")], cwd=self.repo, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def calls(self) -> list[str]:
+        if not self.log.exists():
+            return []
+        return self.log.read_text(encoding="utf-8").splitlines()
+
+    def venv_dirs(self) -> list[str]:
+        return [line[len("VENV-DIR "):] for line in self.calls() if line.startswith("VENV-DIR ")]
+
+    def pip_runs(self) -> list[str]:
+        """Calls of a venv tool, by whichever name, that install from a file."""
+        return [line for line in self.calls()
+                if line.startswith("venv-") and " install " in line and " -r " in line]
+
+    def seen(self) -> str | None:
+        path = self.stubs / "seen-requirements"
+        return path.read_text(encoding="utf-8") if path.exists() else None
+
+    def said(self, ran) -> str:
+        return ran.stdout + ran.stderr
+
+    def assert_github_path_untouched(self):
+        self.assertEqual(self.github_path.read_text(encoding="utf-8"), "existing\n")
+
+    def assert_nothing_installed(self, ran):
+        """Exit 0 shows requires.sh exists and ran: a missing script does not exit 0."""
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(self.calls(), [])
+        self.assert_github_path_untouched()
+
+    def test_a_declared_file_gets_a_venv_made_by_python3_under_the_runner_temp(self):
+        """Intent: the suite-requirements declaration, section B. python3 -m venv makes the
+        environment in a directory under RUNNER_TEMP."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertTrue([c for c in self.calls() if c.startswith("python3 -m venv ")],
+                        "python3 -m venv was not run")
+        dirs = self.venv_dirs()
+        self.assertEqual(len(dirs), 1, self.calls())
+        self.assertTrue(dirs[0].startswith(self.temp.as_posix() + "/"), dirs[0])
+
+    def test_pip_runs_inside_the_venv_on_the_declared_file(self):
+        """Intent: the suite-requirements declaration, section B. The venv's own python (or
+        python3, or pip) installs from the declared file, whose content is the commit's."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(len(self.pip_runs()), 1, self.calls())
+        self.assertEqual(self.seen(), "alpha==1\n")
+
+    def test_nothing_is_installed_outside_the_venv(self):
+        """Intent: the suite-requirements declaration, section B. No pip on PATH is run, and
+        the outer python3 is used for the venv only."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(len(self.pip_runs()), 1, "the install did not happen at all")
+        self.assertEqual([c for c in self.calls() if c.startswith("outer-pip")], [])
+        outer = [c for c in self.calls() if c.startswith("python3 ")]
+        self.assertTrue(all(c.startswith("python3 -m venv ") for c in outer), outer)
+
+    def test_the_venv_bin_directory_is_appended_to_github_path(self):
+        """Intent: the suite-requirements declaration, section B. <dir>/bin goes onto the
+        file GITHUB_PATH names, after what it already held."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        dirs = self.venv_dirs()
+        self.assertEqual(len(dirs), 1, self.calls())
+        lines = self.github_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["existing", dirs[0] + "/bin"])
+
+    def test_an_empty_requirements_file_is_still_passed_to_pip_and_succeeds(self):
+        """Intent: the suite-requirements declaration, section B. A declared file with
+        nothing in it is a valid declaration: pip is still run on it."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": ""})
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(len(self.pip_runs()), 1, self.calls())
+        self.assertEqual(self.seen(), "")
+
+    def test_the_declaration_is_read_from_the_commit_not_the_checkout(self):
+        """Intent: the suite-requirements declaration, section B. On a pull request the
+        checkout can be another commit: a checkout whose declaration names no file does not
+        stop the commit's declaration being honoured."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        self.put(".github/test-roots", "tests\n")
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(self.seen(), "alpha==1\n")
+
+    def test_the_requirements_file_is_read_from_the_commit_not_the_checkout(self):
+        """Intent: the suite-requirements declaration, section B. The file installed is the
+        commit's, not what a different checkout holds at that path."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        self.put("deps/req.txt", "beta==2\n")
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(self.seen(), "alpha==1\n")
+
+    def test_the_reader_is_the_one_beside_the_gate_config(self):
+        """Intent: the suite-requirements declaration, section B. The reader is sourced from
+        lib/test_decl.sh next to GATE_CONFIG, so a profile's own copy is the one used."""
+        sha = self.commit({"profile/gate-config": "config-dir=cfg\n",
+                           "profile/lib/test_decl.sh": FAKE_READER,
+                           "cfg/test-roots": "tests\n",
+                           "fake-reqs.txt": "fake\n"})
+        ran = self.install(sha, config="profile/gate-config")
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(self.seen(), "fake\n")
+
+    def test_no_declaration_file_installs_nothing(self):
+        """Intent: the suite-requirements declaration, section B. A commit with no test-roots
+        file gives no venv and no pip, GITHUB_PATH is left as it was, and the status is 0,
+        which a script that is missing could not give."""
+        ran = self.install(self.git("rev-parse", "HEAD"))
+        self.assert_nothing_installed(ran)
+
+    def test_a_declaration_with_no_requires_line_installs_nothing(self):
+        """Intent: the suite-requirements declaration, section B. A declaration that has no
+        requires: line, only a commented one, installs nothing and succeeds."""
+        sha = self.declare("run: echo x", "# requires: deps/req.txt",
+                           files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha)
+        self.assert_nothing_installed(ran)
+
+    def test_a_refusal_by_the_reader_stops_the_install(self):
+        """Intent: the suite-requirements declaration, section B. When the reader refuses,
+        the script fails with the reader's REFUSED text, makes no venv and adds nothing to
+        GITHUB_PATH."""
+        cases = {
+            "two lines": ["requires: a.txt", "requires: b.txt"],
+            "empty value": ["requires:"],
+            "absolute": ["requires: /x"],
+            "dotdot": ["requires: ../x"],
+        }
+        for name, lines in cases.items():
+            with self.subTest(case=name):
+                sha = self.declare(*lines, files={"a.txt": "a\n", "b.txt": "b\n"})
+                ran = self.install(sha)
+                self.assertNotEqual(ran.returncode, 0, self.said(ran))
+                self.assertIn("REFUSED", self.said(ran))
+                self.assertEqual(self.calls(), [])
+                self.assert_github_path_untouched()
+
+    def test_a_declared_file_that_is_not_in_the_commit_is_refused_naming_it(self):
+        """Intent: the suite-requirements declaration, section B. A file present only in the
+        checkout is not in the commit: the script fails, names the path, and installs
+        nothing."""
+        sha = self.declare("requires: deps/missing.txt")
+        self.put("deps/missing.txt", "alpha==1\n")
+        ran = self.install(sha)
+        self.assertNotEqual(ran.returncode, 0, self.said(ran))
+        self.assertIn("deps/missing.txt", self.said(ran))
+        self.assertEqual(self.pip_runs(), [])
+        self.assert_github_path_untouched()
+
+    def test_a_failed_venv_creation_fails_the_script(self):
+        """Intent: the suite-requirements declaration, section B. If python3 -m venv fails,
+        the script fails, pip is never run and GITHUB_PATH is left as it was."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha, STUB_VENV_STATUS="3")
+        self.assertNotEqual(ran.returncode, 0, self.said(ran))
+        self.assertTrue([c for c in self.calls() if c.startswith("python3 -m venv ")],
+                        "the venv was never attempted")
+        self.assertEqual(self.pip_runs(), [])
+        self.assert_github_path_untouched()
+
+    def test_a_failed_pip_fails_the_script_with_pips_text(self):
+        """Intent: the suite-requirements declaration, section B. If pip fails, the script
+        fails, pip's own error text is in the output and GITHUB_PATH is left as it was."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha, STUB_PIP_STATUS="4")
+        self.assertNotEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(len(self.pip_runs()), 1, self.calls())
+        self.assertIn("ERROR: stub pip failure", self.said(ran))
+        self.assert_github_path_untouched()
 
 
 if __name__ == "__main__":
