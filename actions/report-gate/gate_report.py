@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/actions/report-gate/gate_report.py
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-18
 # Description: Validates a pre-push gate report against the commit that was
 #              actually pushed. This is the checking half of the gate report
 #              and knows nothing about where the report came from - fetching it
@@ -486,8 +486,8 @@ def run_merge_cover(sha: str, gates: Path, before: str = "", rerun: Path | None 
         return 1
     # Covered parents and a clean merge say nothing about the merged tree itself. When the
     # caller ran the tests gate on it and passes the verdicts, they must show a pass. The
-    # action does not do so yet: a bare runner cannot run a suite whose needs no profile
-    # can declare, so the run waits for that declaration.
+    # action does so: it installs what the profile's requires: line declares, runs the tests
+    # gate on the merge, and passes the verdicts here.
     if rerun is not None:
         tested, test_why = merge_tested(load_rerun_verdicts(rerun, ["tests"]))
         if not tested:
