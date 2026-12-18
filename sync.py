@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/sync.py
 # Created by: Ryan Severe
 # Created: 2026-09-14
-# Last Updated: 2026-12-16
+# Last Updated: 2026-12-18
 # Description: Renders the core and a profile's seeds into a consuming repository's
 #              per-tool formats and stamps each output with the source SHA.
 #              Dry-run by default; --write applies. Never writes Tier 3.
@@ -61,9 +61,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -463,6 +465,14 @@ def is_folder_target(cfg: dict) -> bool:
 
 class SyncError(Exception):
     pass
+
+
+class PushRejected(SyncError):
+    """git refused a push because the remote ref moved or could not be updated."""
+
+
+class NeedsPullRequest(SyncError):
+    """The rules commit is on a remote branch and needs a pull request, not a push."""
 
 
 def run(*args: str, cwd: Path = ROOT) -> str:
@@ -2971,14 +2981,18 @@ def _end_process_tree(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def push_with_timeout(repo: Path, timeout: float) -> bool:
+REJECTED_PREFIXES = ("! [rejected]", "! [remote rejected]")
+
+
+def push_with_timeout(repo: Path, timeout: float, *push_args: str) -> bool:
     """git push in a target, in its own process group. True when it exited within
-    the timeout; SyncError with git's stderr on a non-zero exit. On a timeout the
-    whole process tree is ended, not only git, and the result is False."""
+    the timeout; SyncError with git's stderr on a non-zero exit, PushRejected when a
+    line of it says the remote refused the ref. push_args are a remote and refspec.
+    On a timeout the whole process tree is ended, not only git, and the result is False."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32"
              else {"start_new_session": True})
-    proc = subprocess.Popen(("git", "push", "--quiet"), cwd=repo, env=env, text=True,
+    proc = subprocess.Popen(("git", "push", "--quiet", *push_args), cwd=repo, env=env, text=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **group)
     try:
         _, stderr = proc.communicate(timeout=timeout)
@@ -2986,7 +3000,10 @@ def push_with_timeout(repo: Path, timeout: float) -> bool:
         _end_process_tree(proc)
         return False
     if proc.returncode != 0:
-        raise SyncError(f"git push --quiet failed: {(stderr or '').strip()}")
+        text = f"git push --quiet failed: {(stderr or '').strip()}"
+        if any(line.strip().startswith(REJECTED_PREFIXES) for line in (stderr or "").splitlines()):
+            raise PushRejected(text)
+        raise SyncError(text)
     return True
 
 
@@ -3087,6 +3104,21 @@ def status_entries(repo: Path) -> tuple[list[str], list[str]]:
     return tracked, untracked
 
 
+def foreign_commit_count(repo: Path, source: str) -> int:
+    """How many commits ahead of the upstream the rollout did not make. A rollout's own
+    commit has the subject `Sync rules: ...` and a body that opens `From <source>@`."""
+    log = git_at(repo, "log", "--format=%s%x1f%b%x1e", "@{u}..HEAD")
+    prefix = f"From {source}@"
+    foreign = 0
+    for record in log.split("\x1e"):
+        if not record.strip("\n"):
+            continue
+        commit_subject, _, commit_body = record.strip("\n").partition("\x1f")
+        if not (commit_subject.startswith("Sync rules: ") and commit_body.startswith(prefix)):
+            foreign += 1
+    return foreign
+
+
 def rollout_target(name: str, cfg: dict, root: Path, defaults: dict, sha: str,
                    manifest: dict, subject: str, profile_dir: Path,
                    ff_behind: bool = False) -> str:
@@ -3142,15 +3174,7 @@ def rollout_target(name: str, cfg: dict, root: Path, defaults: dict, sha: str,
         except SyncError as exc:
             raise SyncError(f"fast-forward failed: {exc}") from exc
     # An earlier rollout's own unpushed commit is not foreign work: a re-run with --push pushes it.
-    log = git_at(repo, "log", "--format=%s%x1f%b%x1e", "@{u}..HEAD")
-    prefix = f"From {source_repo(manifest)}@"
-    foreign = 0
-    for record in log.split("\x1e"):
-        if not record.strip("\n"):
-            continue
-        commit_subject, _, commit_body = record.strip("\n").partition("\x1f")
-        if not (commit_subject.startswith("Sync rules: ") and commit_body.startswith(prefix)):
-            foreign += 1
+    foreign = foreign_commit_count(repo, source_repo(manifest))
     if foreign:
         raise SyncError(f"{foreign} commit(s) ahead of its upstream that the rollout did not make; "
                         f"push or reset that clone first")
@@ -3226,6 +3250,110 @@ def push_target(repo: Path, timeout: float = PUSH_TIMEOUT) -> str:
     if unpushed != "0":
         raise SyncError(f"{unpushed} commit(s) are still not on the remote after the push")
     return "pushed"
+
+
+def _check_retry_safe(repo: Path, branch: str, rendered: Callable[[], set[str]],
+                      source: str, rejection: SyncError) -> None:
+    """Return only if the rejected push can be tried again; raise SyncError with the
+    reason where it cannot. Every lookup that fails raises, so none reads as "none"."""
+    current = git_at(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if current != branch:
+        raise SyncError(f"the checkout is on branch {current!r}, not {branch!r}")
+    tracked, _ = status_entries(repo)
+    if tracked:
+        raise SyncError("working tree is dirty (tracked changes): " + ", ".join(tracked))
+    try:
+        git_at(repo, "fetch", "--quiet", timeout=FETCH_TIMEOUT)
+    except SyncError as exc:
+        raise SyncError(f"git fetch failed, so whether the remote moved is unknown: {exc}") from exc
+    if git_at(repo, "rev-list", "--count", "HEAD..@{u}").strip() == "0":
+        raise rejection  # the remote did not move, so there is nothing to rebase onto
+    foreign = foreign_commit_count(repo, source)
+    if foreign:
+        raise SyncError(f"{foreign} commit(s) ahead of its upstream that the rollout did not make")
+    base = git_at(repo, "merge-base", "HEAD", "@{u}").strip()
+    new_paths = set(git_at(repo, "diff", "--name-only", "--no-renames", base, "@{u}").splitlines())
+    touched = sorted(new_paths & rendered())
+    if touched:
+        raise SyncError("the new upstream commits touch rendered path(s): " + ", ".join(touched))
+
+
+def _retry_failure(stage: str, reason: SyncError, rejection: SyncError) -> SyncError:
+    """The failure to report once a retry has been tried: how far it got, why it stopped,
+    and the last rejection."""
+    if reason is rejection:
+        return SyncError(f"{stage}; the remote did not move after all: {rejection}")
+    return SyncError(f"{stage}; {reason}; last rejection: {rejection}")
+
+
+def _branch_push_to_pull_request(repo: Path, timeout: float, branch: str,
+                                 rejection: SyncError) -> NeedsPullRequest:
+    """Push HEAD to a new remote branch named for it, never forced, and confirm the remote
+    holds it. Returns the NeedsPullRequest to raise; SyncError where the branch is not there."""
+    stage = "lost the race twice"
+    head = git_at(repo, "rev-parse", "HEAD").strip()
+    name = f"sync-rules-{git_at(repo, 'rev-parse', '--short', 'HEAD').strip()}"
+    ref = f"refs/heads/{name}"
+    try:
+        pushed = push_with_timeout(repo, timeout, "origin", f"HEAD:{ref}")
+    except SyncError as exc:
+        raise SyncError(f"{stage}; the push to {name} failed: {exc}; last rejection: "
+                        f"{rejection}") from exc
+    try:
+        remote = git_at(repo, "ls-remote", "origin", ref).split()
+    except SyncError as exc:
+        raise SyncError(f"{stage}; the remote could not be read to confirm {name}, so the "
+                        f"outcome is unknown: {exc}; last rejection: {rejection}") from exc
+    if not remote or remote[0] != head:
+        timed = f" (the push timed out after {timeout:.0f}s)" if not pushed else ""
+        raise SyncError(f"{stage}; the remote does not hold {head[:7]} on {name}{timed}; "
+                        f"last rejection: {rejection}")
+    return NeedsPullRequest(f"{stage}; {name} holds {head[:7]} on origin and needs a pull "
+                            f"request into {branch}; last rejection: {rejection}")
+
+
+def push_with_retry(repo: Path, timeout: float, branch: str, rendered: Callable[[], set[str]],
+                    source: str) -> str:
+    """push_target, and when the remote moved under it, one rebase and a second push.
+
+    A push that loses the race twice goes to a `sync-rules-<sha>` branch and raises
+    NeedsPullRequest. Only a rejection is retried: a gate refusal or a timeout passes
+    through. Two attempts at the branch, never a loop."""
+    try:
+        return push_target(repo, timeout)
+    except PushRejected as rejection:
+        first = rejection  # the name is gone when the except block ends
+        try:
+            _check_retry_safe(repo, branch, rendered, source, first)
+        except SyncError as exc:
+            raise _retry_failure("the push was rejected and cannot be retried", exc, first) from exc
+    try:
+        git_at(repo, "rebase", "@{u}")
+    except SyncError as exc:
+        try:
+            unmerged = git_at(repo, "diff", "--name-only", "--diff-filter=U").split()
+            what = (f"the rebase hit a conflict in {', '.join(unmerged)} ({exc})" if unmerged
+                    else f"the rebase failed ({exc})")
+        except SyncError as read_exc:
+            what = f"the rebase failed ({exc}); the cause could not be read: {read_exc}"
+        try:
+            git_at(repo, "rebase", "--abort")
+            how = "the rebase was aborted and the commit is as it was"
+        except SyncError as abort_exc:
+            how = f"aborting the rebase failed too, so the checkout may be mid-rebase: {abort_exc}"
+        raise SyncError(f"the push was rejected, then {what}; {how}; "
+                        f"last rejection: {first}") from exc
+    try:
+        return push_target(repo, timeout)
+    except PushRejected as second:
+        try:
+            _check_retry_safe(repo, branch, rendered, source, second)
+        except SyncError as exc:
+            raise _retry_failure("lost the race twice", exc, second) from exc
+        raise _branch_push_to_pull_request(repo, timeout, branch, second) from second
+    except SyncError as exc:
+        raise SyncError(f"lost the race once and rebased, then {exc}; "
+                        f"first rejection: {first}") from exc
 
 
 def total_memory() -> int | None:
@@ -3309,6 +3437,12 @@ def rollout_parallel(manifest: dict, override: int | None = None) -> int:
     return chosen
 
 
+def _rendered_paths(name: str, cfg: dict, defaults: dict, sha: str, manifest: dict,
+                    profile_dir: Path) -> set[str]:
+    """The paths a target's plan renders."""
+    return set(build_plan(name, cfg, defaults, sha, manifest, profile_dir))
+
+
 def rollout(args: argparse.Namespace, manifest: dict, defaults: dict) -> int:
     """Render and commit every live target in one run.
 
@@ -3367,7 +3501,7 @@ def rollout(args: argparse.Namespace, manifest: dict, defaults: dict) -> int:
     try:
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(line_buffering=True)  # redirected to a log, it was empty until exit
-        ok = failed = 0
+        ok = failed = needs_pr = 0
         print(f"{source}@{sha} rollout: {subject}" + (" (with push)" if args.push else ""))
 
         def beat() -> None:
@@ -3390,7 +3524,10 @@ def rollout(args: argparse.Namespace, manifest: dict, defaults: dict) -> int:
                 failed += 1
             else:
                 if args.push:
-                    ready.append((name, line, cfg.get("push_timeout", PUSH_TIMEOUT)))
+                    rendered = partial(_rendered_paths, name, cfg, defaults, sha, manifest,
+                                       profile_dir)
+                    ready.append((name, line, cfg.get("push_timeout", PUSH_TIMEOUT),
+                                  cfg.get("branch", "main"), rendered))
                 else:
                     print(f"{name}: ok, {line}, not pushed")
                     ok += 1
@@ -3399,24 +3536,29 @@ def rollout(args: argparse.Namespace, manifest: dict, defaults: dict) -> int:
         if ready:
             print(f"pushing {len(ready)} target(s), {workers} at a time")
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {pool.submit(push_target, args.root / name, timeout): (name, line)
-                           for name, line, timeout in ready}
+                futures = {pool.submit(push_with_retry, args.root / name, timeout, branch,
+                                       rendered, source): (name, line)
+                           for name, line, timeout, branch, rendered in ready}
                 for future in as_completed(futures):
                     name, line = futures[future]
                     try:
                         print(f"{name}: ok, {line}, {future.result()}")
                         ok += 1
+                    except NeedsPullRequest as exc:
+                        print(f"{name}: NEEDS A PULL REQUEST - {line}, {exc}")
+                        needs_pr += 1
                     except SyncError as exc:
                         print(f"{name}: FAILED - {line}, then {exc}")
                         failed += 1
                     beat()
         if args.push:
             dispatch_drift(manifest, profile_dir)
-        print(f"ROLLOUT COMPLETE: {ok} ok, {failed} failed")
+        print(f"ROLLOUT COMPLETE: {ok} ok, {failed} failed"
+              + (f", {needs_pr} need a pull request" if needs_pr else ""))
     finally:
         lock_path.unlink(missing_ok=True)
         lock_path.with_suffix(".tmp").unlink(missing_ok=True)
-    return 1 if failed else 0
+    return 1 if failed or needs_pr else 0
 
 
 def profile_module(name: str, profile_dir: Path, flag: str):
