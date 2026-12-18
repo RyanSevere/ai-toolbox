@@ -68,7 +68,8 @@ spec gate checks the section whenever it is present, and does not yet require it
 
 ## When the review finds code that should move
 
-There are two cases, and each owes something.
+The review compares the change with the repository's good examples, which a repository
+names in `.github/good-examples`. There are two cases, and each owes something.
 
 - **The move stays within files the feature already touches, and retires no test.** It goes
   inside the feature's own ticket, as its own first commit. That commit changes no
