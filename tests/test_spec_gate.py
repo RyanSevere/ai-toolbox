@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_spec_gate.py
 # Created by: Ryan Severe
 # Created: 2026-11-06
-# Last Updated: 2026-12-12
+# Last Updated: 2026-12-18
 # Description: The spec gate skill's checker. A spec - a ticket body or a factory
 #              SPEC.md - passes only in the spec format, every broken rule is
 #              named, and a spec that could not be read is never reported as a pass.
@@ -111,6 +111,8 @@ None.
 
 TICKET = ("**Severity:** Medium. A failed lookup reads as a healthy zero.\n\n"
           + SPEC.replace("## Done when\n",
+                         "## Structure\n\nLands in: `report.py`, the count component\n"
+                         "Moves: N/A: nothing moves, the fix changes one return path\n\n"
                          "## Steps\n\n- [ ] `report.py`: make `count` raise on a failed lookup\n\n"
                          "## Done when\n")
           + "\n**Found** 2026-11-06, while reading the report.\n")
@@ -564,7 +566,9 @@ class StructureSection(unittest.TestCase):
 
     def with_structure(self, base: str, *bodies: str) -> str:
         """The spec or ticket with one `## Structure` section per given body, inserted
-        before `## Done when`."""
+        before `## Done when`. Any `## Structure` section the base already has is removed
+        first, so each case tests only the sections it inserts."""
+        base = without_section(base, "Structure")
         self.assertIn("## Done when\n", base)
         sections = "".join(f"## Structure\n\n{body}\n\n" for body in bodies)
         return base.replace("## Done when\n", sections + "## Done when\n", 1)
@@ -572,10 +576,8 @@ class StructureSection(unittest.TestCase):
     def test_a_spec_with_no_structure_section_passes_as_today(self):
         """Intent: the structure ticket's Done when - no `## Structure` section, no new
         refusal. Passes before the check exists; it guards the boundary so the new rule
-        stays optional."""
-        for mode, base in self.MODES:
-            with self.subTest(mode=mode):
-                self.assertEqual(refusals(base, mode), [])
+        stays optional in spec mode."""
+        self.assertEqual(refusals(SPEC), [])
 
     def test_both_lines_with_text_pass(self):
         """Intent: the structure ticket's Edge cases - a section with exactly the two lines
