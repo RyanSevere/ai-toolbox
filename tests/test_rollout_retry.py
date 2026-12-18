@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import inspect
 import io
 import os
 import subprocess
@@ -102,6 +103,10 @@ class RaceFixture(unittest.TestCase):
         run_git(self.tmp, "init", "--bare", "-b", "main", str(self.remote))
         run_git(self.tmp, "init", "-b", "main", str(self.repo))
         run_git(self.repo, "remote", "add", "origin", posix(self.remote))
+        # The code under test runs git in this clone; it must not depend on a global identity.
+        run_git(self.repo, "config", "user.name", "Test")
+        run_git(self.repo, "config", "user.email", "test@example.invalid")
+        run_git(self.repo, "config", "commit.gpgsign", "false")
         (self.repo / "rules").mkdir()
         (self.repo / "rules" / "a.md").write_text("base\n", encoding="utf-8")
         (self.repo / "a.txt").write_text("base\n", encoding="utf-8")
@@ -176,6 +181,7 @@ class PushRetry(RaceFixture):
         with self.assertRaises(sync.SyncError) as ctx:
             self.retry()
         self.assertNotIsInstance(ctx.exception, sync.NeedsPullRequest)
+        self.assertNotIn("rejected", str(ctx.exception))
         self.assertEqual(self.hook_runs(), 1)
         self.assertEqual(self.head_now(), self.head)
 
@@ -186,6 +192,7 @@ class PushRetry(RaceFixture):
         with self.assertRaises(sync.SyncError) as ctx:
             self.retry()
         self.assertNotIsInstance(ctx.exception, sync.NeedsPullRequest)
+        self.assertNotIn("rejected", str(ctx.exception))
         self.assertEqual(self.hook_runs(), 1)
         self.assertEqual(self.head_now(), self.head)
 
@@ -237,8 +244,9 @@ class PushRetry(RaceFixture):
         run_git(self.repo, "commit", "-m", "Local work")
         head = self.head_now()
         self.install_hook({1: self.move("app/1.txt")})
-        with self.assertRaises(sync.SyncError):
+        with self.assertRaises(sync.SyncError) as ctx:
             self.retry()
+        self.assertIn("did not make", str(ctx.exception))
         self.assertEqual(self.head_now(), head)
         self.assertEqual(self.hook_runs(), 1)
 
@@ -247,10 +255,54 @@ class PushRetry(RaceFixture):
         changes (here, left by the gates) is not rebased over; the change is kept."""
         edit = f'echo gate-edit >> "{posix(self.repo)}/a.txt"\n'
         self.install_hook({1: edit + self.move("app/1.txt")})
-        with self.assertRaises(sync.SyncError):
+        with self.assertRaises(sync.SyncError) as ctx:
             self.retry()
+        self.assertIn("dirty", str(ctx.exception))
         self.assertEqual(self.head_now(), self.head)
         self.assertIn("gate-edit", (self.repo / "a.txt").read_text(encoding="utf-8"))
+        self.assertEqual(self.hook_runs(), 1)
+
+    def test_a_rebase_conflict_is_aborted(self) -> None:
+        """Intent: the rollout retry spec, Change item 4 - a rebase conflict is aborted,
+        leaving the commit as it was, and the target is reported as failed. The rules
+        commit here also changes .gitignore, which the rollout commits but does not render,
+        and the other contributor changes the same line."""
+        run_git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+        (self.repo / ".gitignore").write_text("base\n", encoding="utf-8")
+        run_git(self.repo, "add", ".gitignore")
+        run_git(self.repo, "commit", "-m", "ignore file")
+        run_git(self.repo, "push", "-q", "origin", "main")
+        run_git(self.other, "pull", "-q")
+        (self.repo / "rules" / "a.md").write_text("rendered\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("mine\n", encoding="utf-8")
+        run_git(self.repo, "commit", "-am", "Sync rules: core", "-m", "From src@abc1234.")
+        head = self.head_now()
+        self.install_hook({1: (
+            'echo theirs > "$O/.gitignore"\n'
+            'git -C "$O" add -A\n'
+            f'git -C "$O" {" ".join(IDENTITY)} commit -q -m "other change $n"\n'
+            'git -C "$O" push -q origin main\n')})
+        with self.assertRaises(sync.SyncError) as ctx:
+            self.retry()
+        self.assertNotIsInstance(ctx.exception, sync.NeedsPullRequest)
+        self.assertIn("conflict", str(ctx.exception))
+        self.assertEqual(self.head_now(), head)
+        self.assertFalse((self.repo / ".git" / "rebase-merge").exists())
+        self.assertFalse((self.repo / ".git" / "rebase-apply").exists())
+        self.assertEqual(run_git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertEqual(self.hook_runs(), 1)
+        self.assertEqual(self.remote_branches(), [])
+
+    def test_a_checkout_moved_to_another_branch_during_the_gates_stops_the_retry(self) -> None:
+        """Intent: the rollout retry spec, Change item 2 - the checkout must still be on
+        the target's branch; one the gates moved elsewhere is not rebased, and the
+        branch it left is untouched."""
+        switch = f'git -C "{posix(self.repo)}" checkout -q -b elsewhere\n'
+        self.install_hook({1: switch + self.move("app/1.txt")})
+        with self.assertRaises(sync.SyncError) as ctx:
+            self.retry()
+        self.assertIn("elsewhere", str(ctx.exception))
+        self.assertEqual(run_git(self.repo, "rev-parse", "refs/heads/main"), self.head)
         self.assertEqual(self.hook_runs(), 1)
 
     def test_a_failed_branch_push_is_a_failure(self) -> None:
@@ -269,15 +321,20 @@ class RetryReporting(unittest.TestCase):
     process with every neighbour stubbed and `push_with_retry` replaced, so no repository,
     process or wait is involved."""
 
-    def rolled(self, outcomes: dict) -> tuple[int, str]:
-        """Run the push phase; each target's push returns its outcome or raises it."""
-        def fake_push(repo: Path, *args, **kwargs) -> str:
+    def rolled(self, outcomes: dict, configs: dict | None = None, plans: dict | None = None,
+               spy=None) -> tuple[int, str]:
+        """Run the push phase; each target's push returns its outcome or raises it.
+        `configs` and `plans` are per target name; `spy` sees every call's arguments."""
+        def fake_push(*args, **kwargs) -> str:
+            if spy is not None:
+                spy(*args, **kwargs)
+            repo = args[0] if args else kwargs["repo"]
             outcome = outcomes[repo.name]
             if isinstance(outcome, Exception):
                 raise outcome
             return outcome
 
-        manifest = {"source": {"repo": SOURCE}, "targets": {name: {} for name in outcomes}}
+        manifest = {"source": {"repo": SOURCE}, "targets": {name: (configs or {}).get(name, {}) for name in outcomes}}
         args = argparse.Namespace(rollout="x", target=None, self_only=False, write=False,
                                   check=False, no_fetch=False, parallel=None, push=True,
                                   break_lock=False, ff_behind=False, profile=None,
@@ -288,7 +345,7 @@ class RetryReporting(unittest.TestCase):
             patch("resolve_profile", return_value=Path(tmp))
             patch("source_sha", return_value="a" * 40)
             patch("run", return_value="0")
-            patch("build_plan", return_value={})
+            patch("build_plan", side_effect=lambda target, *a, **k: (plans or {}).get(target, {}))
             patch("profile_module")
             patch("rollout_parallel", return_value=2)
             patch("read_lock", return_value=None)
@@ -322,6 +379,31 @@ class RetryReporting(unittest.TestCase):
         code, out = self.rolled({"alpha": "pushed", "bravo": "pushed"})
         self.assertEqual(out.splitlines()[-1], "ROLLOUT COMPLETE: 2 ok, 0 failed")
         self.assertEqual(code, 0, out)
+
+    def test_each_push_is_given_its_own_branch_rendered_paths_and_source(self) -> None:
+        """Intent: the rollout retry spec, Touches - the push phase hands each target's
+        retry that target's own repository, timeout, branch, rendered paths and the
+        manifest's source, so one target's settings never leak into its neighbour's."""
+        seen: dict[str, dict] = {}
+        signature = inspect.signature(lambda repo, timeout, branch, rendered, source: None)
+
+        def spy(*args, **kwargs) -> None:
+            bound = signature.bind(*args, **kwargs).arguments
+            seen[bound["repo"].name] = {
+                "timeout": bound["timeout"], "branch": bound["branch"],
+                "rendered": set(bound["rendered"]()), "source": bound["source"]}
+
+        code, out = self.rolled(
+            {"alpha": "pushed", "bravo": "pushed"},
+            configs={"alpha": {"branch": "dev", "push_timeout": 3600}},
+            plans={"alpha": {"rules/x.md": "x"}, "bravo": {"rules/y.md": "y", "rules/z.md": "z"}},
+            spy=spy)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen, {
+            "alpha": {"timeout": 3600, "branch": "dev", "rendered": {"rules/x.md"},
+                      "source": SOURCE},
+            "bravo": {"timeout": sync.PUSH_TIMEOUT, "branch": "main",
+                      "rendered": {"rules/y.md", "rules/z.md"}, "source": SOURCE}})
 
 
 if __name__ == "__main__":
