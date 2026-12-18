@@ -107,6 +107,13 @@ class GateList(unittest.TestCase):
         self.assertEqual(len(installs), 1)
         self.assertEqual(installs[0].get("if"), self.NO_REPORT)
 
+    def test_the_install_step_has_an_id_the_later_steps_can_read(self):
+        """Intent: the opt-in ruling, section C. The install step is named requires, so the
+        steps after it can read its declared output."""
+        installs = [s for s in self.steps() if "requires.sh" in s.get("run", "")]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(installs[0].get("id"), "requires")
+
     def test_one_step_runs_the_tests_gate_on_the_no_report_path(self):
         """Intent: the suite-requirements declaration, section C. Exactly one step runs
         rerun.sh for the tests gate by name, and only when no report was found."""
@@ -1017,7 +1024,7 @@ class RequiresInstall(unittest.TestCase):
         for name, text in files.items():
             self.put(name, text)
         self.git("add", "-A")
-        self.git("commit", "-q", "-m", "change")
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
         return self.git("rev-parse", "HEAD")
 
     def declare(self, *lines: str, files: dict[str, str] | None = None) -> str:
@@ -1042,6 +1049,8 @@ class RequiresInstall(unittest.TestCase):
         self.log = self.work / "stub.log"
         self.github_path = self.work / "github-path"
         self.github_path.write_text("existing\n", encoding="utf-8")
+        self.github_output = self.work / "github-output"
+        self.github_output.write_text("first\n", encoding="utf-8")
         # A profile: a gate-config and the reader beside it, the way sync renders them.
         reader = (ROOT / "githooks" / "lib" / "test_decl.sh").read_text(encoding="utf-8")
         self.commit({".githooks/gate-config": "config-dir=.github\ndeploy-branch=main\n",
@@ -1052,6 +1061,7 @@ class RequiresInstall(unittest.TestCase):
         shell = shutil.which("sh")
         env = {**_clean_env(), "SHA": sha, "GATE_CONFIG": config,
                "RUNNER_TEMP": self.temp.as_posix(), "GITHUB_PATH": self.github_path.as_posix(),
+               "GITHUB_OUTPUT": self.github_output.as_posix(),
                "STUB_LOG": self.log.as_posix(), "STUB_DIR": self.stubs.as_posix(), **extra}
         env["PATH"] = os.pathsep.join(
             [str(self.stubs), str(Path(shell).parent), env.get("PATH", "")])
@@ -1249,6 +1259,67 @@ class RequiresInstall(unittest.TestCase):
         self.assertEqual(len(self.pip_runs()), 1, self.calls())
         self.assertIn("ERROR: stub pip failure", self.said(ran))
         self.assert_github_path_untouched()
+
+    def output_lines(self) -> list[str]:
+        return self.github_output.read_text(encoding="utf-8").splitlines()
+
+    def test_an_installed_declaration_is_announced_in_the_step_output(self):
+        """Intent: the opt-in ruling, section B. When a file is declared and installed,
+        declared=yes is appended to GITHUB_OUTPUT, after what it already held."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(len(self.pip_runs()), 1, self.calls())
+        self.assertEqual(self.output_lines(), ["first", "declared=yes"])
+
+    def test_an_empty_declared_file_is_still_announced(self):
+        """Intent: the opt-in ruling, section B. A declared file with nothing in it is a
+        declaration: the merge test is on, so declared=yes is written."""
+        sha = self.declare("requires: deps/req.txt", files={"deps/req.txt": ""})
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(self.output_lines(), ["first", "declared=yes"])
+
+    def test_no_declaration_file_writes_no_declared_output(self):
+        """Intent: the opt-in ruling, section B. With no test-roots file the step succeeds
+        and does not write declared=yes. Status 0 shows the script ran."""
+        ran = self.install(self.git("rev-parse", "HEAD"))
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(self.output_lines(), ["first"])
+
+    def test_no_requires_line_writes_no_declared_output(self):
+        """Intent: the opt-in ruling, section B. A declaration with no requires: line
+        succeeds and does not write declared=yes: the merge test stays off."""
+        sha = self.declare("run: echo x", "# requires: deps/req.txt",
+                           files={"deps/req.txt": "alpha==1\n"})
+        ran = self.install(sha)
+        self.assertEqual(ran.returncode, 0, self.said(ran))
+        self.assertEqual(self.output_lines(), ["first"])
+
+    def test_a_failure_fails_the_script_and_writes_no_declared_output(self):
+        """Intent: the opt-in ruling, section B. Whatever fails, the reader's refusal, a
+        file not in the commit, a failed venv or a failed pip, the status is non-zero and
+        declared=yes is not written. Each case also shows the failure it is, so a missing
+        script, which is also non-zero, does not pass."""
+        good = {"deps/req.txt": "alpha==1\n"}
+        cases = {
+            "reader refuses": (["requires: a.txt", "requires: b.txt"], {}, "REFUSED"),
+            "file not in commit": (["requires: deps/missing.txt"], {}, "deps/missing.txt"),
+            "venv fails": (["requires: deps/req.txt"], {"STUB_VENV_STATUS": "3"}, None),
+            "pip fails": (["requires: deps/req.txt"], {"STUB_PIP_STATUS": "4"},
+                          "ERROR: stub pip failure"),
+        }
+        for name, (lines, env, text) in cases.items():
+            with self.subTest(case=name):
+                sha = self.declare(*lines, files=good)
+                ran = self.install(sha, **env)
+                self.assertNotEqual(ran.returncode, 0, self.said(ran))
+                if text:
+                    self.assertIn(text, self.said(ran))
+                else:
+                    self.assertTrue([c for c in self.calls() if c.startswith("python3 -m venv ")],
+                                    "the venv was never attempted")
+                self.assertEqual(self.output_lines(), ["first"])
 
 
 if __name__ == "__main__":
