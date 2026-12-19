@@ -160,8 +160,9 @@ check them. That ordering was the flaw in the previous draft.
     item is informative by default; **one that needs the operator to rule carries a
     nested `Q<n>` line, and an item with no `Q` is read as informative.** The
     `Q` is how the operator tells "needs a ruling" from "FYI" without reading the
-    item. An approval a `CU` raises is not a `Q`: it goes in the approval list. The checker does not test this: whether a `CU` needs a ruling is a
-    judgement it cannot make, so the reviewer reads for it.
+    item. An approval a `CU` raises is not a `Q`: it goes in the approval list. The
+    checker does not test this: whether a `CU` needs a ruling is a judgement it
+    cannot make, so the reviewer reads for it.
 11. **A question goes where the context that answers it is.** This is not a
     rule about restating versus referencing. It is about distance.
 
@@ -326,8 +327,8 @@ In this order:
     - An approval that a finding raises goes in the list, and the finding says so in
       place of a nested question.
     - Where a mode asks by card, a merge goes on the merge card and has its own `DC`
-      in the reply, not a line in the list. The list follows the "Modes" rules like
-      any other ask. Through the asynchronous channel each action is its own item,
+      in the reply, not a line in the list. The list follows the `workstream-primary`
+      skill's "Modes" like any other ask. Through the asynchronous channel each action is its own item,
       because an item there has one verdict.
     - A merge's own `DC` takes the list's form with one action in it, is exempt from
       the workable alternative in the same way, and counts as the printed plan in the

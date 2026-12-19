@@ -52,7 +52,8 @@ spec files and load when they are needed.
 <!-- mode: interactive -->
 - Reads and searches proceed freely; writes, edits, and commands are outlined
   first and wait for explicit approval. The one exception: a session running the
-  `workstream-primary` skill acts, without outlining first, on what that skill's test allows.
+  `workstream-primary` skill acts, without outlining first, on what that skill's
+  test allows.
 - Approval is explicit: in chat, through a channel the profile's own rules
   name, or by a standing approval a profile's own rules grant. A grant with no
   conditions, or with one unmet or unreadable, means ask.

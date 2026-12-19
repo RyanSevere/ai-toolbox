@@ -279,7 +279,10 @@ not a real decision.
   - another workstream's tickets or files
   - an approved test
 
-  Reading any of them is free, as "Reads and searches proceed freely" says.
+  Reading any of them is free, as "Reads and searches proceed freely" says. An action
+  that passes the test and is also on an always-ask list is still asked, unless it is
+  already approved, a standing approval covers it, or the other sections of this
+  skill already have the primary do it.
 - **Also always ask before a choice that sets a pattern or departs from one,** however
   small the change that carries it: the language or entry point of code the repository
   keeps, where a kind of code lives, the shape of a test suite, or a new top-level
@@ -292,9 +295,6 @@ not a real decision.
   - The steps of an approved plan, which are not asked again. A ticket marked ready
     for an agent is that plan. The one exception is a step on an always-ask list in a
     ticket that is only marked ready: marking it ready does not approve it.
-  - An action that passes the test and is also on an always-ask list is still asked,
-    unless it is already approved, a standing approval covers it, or the other
-    sections of this skill already have the primary do it.
 - **The test is not the only rule.** It does not replace an approval that a rule names
   for one kind of action, such as a merge, a new ticket or a write outside the
   workspace: that action needs its approval or a standing approval. For a session
