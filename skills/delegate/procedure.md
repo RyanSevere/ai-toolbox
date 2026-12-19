@@ -69,6 +69,49 @@ The worker's report is a claim. Before pushing:
 
 Only the main session pushes, opens the pull request and reports to the operator.
 
+### Compare the change with the repository's own code
+
+After the main session's own reading of the diff, and before the push that opens the pull
+request, and so before a merge is asked for, a fresh reviewer compares the finished change
+with the repository's structure, methods and coding approach. It is the `auditor` role,
+with a strong model named in the call. It did not write the change or the brief. The
+reviewer does not judge the ticket's design, which was settled before the build.
+
+It runs when either of these holds, and is skipped otherwise:
+
+- The change adds behaviour. A rename, a move, a comment, a document or a test on its own
+  does not.
+- A file the change touches keeps growing: the change makes it longer, and so did each of
+  the last three commits to that file on the base branch. A file with fewer than three
+  commits does not count. Exactly three growing commits counts as growing; two do not. A
+  history that cannot be read counts as growing, so the check runs rather than being
+  skipped.
+
+One review covers the whole change, however many of its files keep growing. A change edited
+after the review is reviewed again only when the edit adds behaviour.
+
+The reviewer can run nothing, so the main session hands it: the whole diff against the base
+branch, written to a file; the path of the worktree; the ticket; the examples file; and the
+structure rule. It also says why the check ran, with the commits that show the growth when
+growth is the reason. It does not hand over the conversation.
+
+The examples file is `.github/good-examples`: one line per example, as `path: what it
+shows`, with `#` for a comment. A session proposes three to five examples for a repository,
+and the operator approves them. Later changes to the file go through a pull request. A line
+that is neither blank nor a comment and has no colon is reported and skipped.
+
+With no examples file, or an empty one, the reviewer checks against the structure rule only,
+and its report says the list is missing. An example whose path no longer exists is reported,
+and the others are still used. With neither an examples file nor a rendered structure rule
+there is nothing to compare against: the check is reported as not done, never as a pass.
+
+A finding quotes the new code, names the example or rule it departs from, and says what that
+costs. One without all three is not counted. "No findings" is a good result. A major finding
+is fixed before the merge is asked for. If the builder's session disagrees, it goes to the
+operator with both sides. Minors are listed and do not block. The reviewer grades each
+finding: it is major when the code would have to be restructured later to match the example
+or rule, or when it copies a pattern the examples replace. Everything else is minor.
+
 ## Failure modes
 
 - **A brief that carries a mistake.** A wrong rule in the brief is copied into every
