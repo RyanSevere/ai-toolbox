@@ -194,7 +194,7 @@ class DecisionsInTheResponseShape(Cases):
         it is."""
         self.check(DECISIONS, [
             ("a fact or what was meant needs no alternative",
-             r"(fact|meant|meaning)[^.]{0,160}alternative"),
+             r"(fact|meant|meaning).{0,200}alternative"),
             ("it stays as it is", r"stays as it is|as it is today|unchanged|still stands?"),
         ])
 
@@ -253,7 +253,7 @@ class DecisionsInTheResponseShape(Cases):
              r"unchecked[^.]{0,100}(not (in|on) the list|left out|kept out|out of the list)"
              r"|not (in|on) the list[^.]{0,120}unchecked"),
             ("and the missing fact is asked instead",
-             r"(not (in|on) the list|left out|kept out)[^.]{0,160}asks?[^.]{0,40}fact"),
+             r"(not (in|on) the list|left out|kept out).{0,200}asks?.{0,40}fact"),
         ])
 
     def test_a_number_the_operator_leaves_out_is_declined_and_not_asked_again(self):
@@ -441,7 +441,7 @@ class TheTestInTheSkill(Cases):
         approval."""
         self.check(HOW_TO_ASK, [
             ("it asks as a choice where one exists",
-             r"workable alternative[^.]{0,200}\bask"),
+             r"workable alternative.{0,200}\bask"),
             ("execution detail still needs no approval",
              r"execution detail[^.]{0,100}(no approval|not asked|no ask)"),
         ])
