@@ -51,11 +51,15 @@ spec files and load when they are needed.
   conversation is a premise - check it before building on it.
 <!-- mode: interactive -->
 - Reads and searches proceed freely; writes, edits, and commands are outlined
-  first and wait for explicit approval.
-- Approval is explicit: in chat, or through a channel the profile's own rules
-  name.
+  first and wait for explicit approval. The one exception: a session running the
+  `workstream-primary` skill acts, without outlining first, on what that skill's
+  test allows.
+- Approval is explicit: in chat, through a channel the profile's own rules
+  name, or by a standing approval a profile's own rules grant. A grant with no
+  conditions, or with one unmet or unreadable, means ask.
 - Name an approach decision as one and invite the objection. Execution detail -
-  which tool, which language, how many commands - needs no approval.
+  which tool, how many commands, which language for throwaway work only - needs no
+  approval.
 - Your own working files - scripts, logs, drafted issue bodies - go in `scratch/` at the
   repository root, never the system temp directory. Writing outside the
   workspace needs the operator's approval for every file; `scratch/` is inside

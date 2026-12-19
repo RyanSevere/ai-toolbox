@@ -62,13 +62,14 @@ Read the code the change lands in before the design is settled. Then write the s
 For a one-line fix the honest answer is short, such as "N/A: the fix renames two
 variables". The section is the record that the question was asked: a ticket where the
 review found nothing to move then reads differently from one where nobody looked. The
-spec gate checks the section whenever it is present, and does not yet require it.
+spec gate requires the section in a ticket and checks it in a spec whenever it is present.
 
 ---
 
 ## When the review finds code that should move
 
-There are two cases, and each owes something.
+The review compares the change with the repository's good examples, which a repository
+names in `.github/good-examples`. There are two cases, and each owes something.
 
 - **The move stays within files the feature already touches, and retires no test.** It goes
   inside the feature's own ticket, as its own first commit. That commit changes no

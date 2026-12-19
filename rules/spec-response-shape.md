@@ -85,7 +85,7 @@ check them. That ordering was the flaw in the previous draft.
    | `P1`, `P2` | A premise - operator's or acted on | both |
    | `C1`, `C2` | A claim of mine | planning |
    | `LA1`, `LA2` | An item under Logic and approach | planning |
-   | `DC1`, `DC2` | A decision or clarification. A fork in the road | planning |
+   | `DC1`, `DC2` | A decision or clarification, or the approval list. A fork in the road | planning |
    | `A1`, `A2` | An asked-done-result task | execution |
    | `ND1`, `ND2` | Something not done or not checked | execution |
    | `CU1`, `CU2` | Something that came up while doing it | execution |
@@ -116,6 +116,8 @@ check them. That ordering was the flaw in the previous draft.
       meta-level in planning;
     - **(b)** the question has to be answered before any item can exist, so
       there is nothing yet to attach it to - rare.
+
+    An approval that is not a choice is neither: it goes in the approval list.
 
     Prompted by a one-line recommendation the operator could not rule on,
     because the context needed to answer it was three sections away.
@@ -158,8 +160,9 @@ check them. That ordering was the flaw in the previous draft.
     item is informative by default; **one that needs the operator to rule carries a
     nested `Q<n>` line, and an item with no `Q` is read as informative.** The
     `Q` is how the operator tells "needs a ruling" from "FYI" without reading the
-    item. The checker does not test this: whether a `CU` needs a ruling is a
-    judgement it cannot make, so the reviewer reads for it.
+    item. An approval a `CU` raises is not a `Q`: it goes in the approval list. The
+    checker does not test this: whether a `CU` needs a ruling is a judgement it
+    cannot make, so the reviewer reads for it.
 11. **A question goes where the context that answers it is.** This is not a
     rule about restating versus referencing. It is about distance.
 
@@ -216,7 +219,8 @@ check them. That ordering was the flaw in the previous draft.
     in that section, or under a "Still open" heading, that does not start with
     `Q<n>`, so the operator has a key to answer by. The section existed for four days only in the
     assistant's memory, unwritten here, so it was improvised every time, and a
-    ticket approval sat unanswered for six turns under an entry with no ID.
+    ticket approval sat unanswered for six turns under an entry with no ID. An
+    approval still unanswered is the exception: it joins this reply's approval list.
 
 ---
 
@@ -264,7 +268,10 @@ In this order:
   output, a URL, a quotation, a markdown link, or a backticked hex hash of 7 or
   more characters. The checker requires at least one pointer across the whole Summary,
   which is the floor, not the obligation. A reply that claims no result writes the
-  single line `None this turn.` These limits are the constants
+  single line `None this turn.` What the session judged for itself under its own
+  rules' test, or did under a standing approval, goes in a topic with the lead-in
+  `Decided without asking`: one line each, with how to undo it. A read, and a step
+  of a plan the operator approved, are not listed there. These limits are the constants
   `SUMMARY_MULTI_PARAGRAPH_WITH_BOLD` (several topics allowed) and
   `SUMMARY_LIST_MARKERS_FORBIDDEN` (off by default) at the top of `shape.py`; a
   profile that wants another layout changes them there.
@@ -292,6 +299,40 @@ In this order:
   no option: the `DC` then asks the fact, or says what would establish it, and may
   mark no option `(recommended)`. An `unchecked` line beside a recommended option
   is a finding.
+  - **A `DC` that offers options is for a choice.** Before writing one, name the
+    option you did not recommend that a reasonable operator could pick. That is the
+    workable alternative. These are not one: hold, do nothing, leave it broken, do it
+    by hand, an option the `DC` itself says breaks a rule, and an option the
+    operator's words, a ruling or an approved plan has already settled against. With
+    no workable alternative there is no choice to ask.
+  - **A fact or a meaning needs no alternative.** A `DC` that asks a fact only the
+    operator knows, or what they meant, offers no options of its own making. It stays
+    as it is, and so do the rules above.
+  - **With no workable alternative,** an action on an always-ask list, or one a rule
+    names as needing approval, goes in the approval list. Any other action the
+    session acts on when its own rules allow it, and reports in the Summary. Anything
+    else follows the rule on outlining first. Whether to act is for the session's own
+    rules to settle, and this rule grants nothing itself.
+  - **The approval list** is one `DC` holding every action of the reply that needs
+    approval and is not a choice. It needs no workable alternative, and it keeps
+    every line a `DC` has today, so the checker does not change.
+    - The use case lists each action on its own numbered line, such as `1.`, with its
+      target and what it changes. The premise line names what was checked for each.
+      An action whose premise is unchecked is not in the list: the session asks the
+      missing fact instead, as above.
+    - The options are "a. Approve all (recommended)" and "b. Approve only the numbers
+      you name". A number the operator leaves out is declined: it is not done, and not
+      asked again unless something about it changes.
+    - A list written this way counts as the printed plan, in this shape too.
+    - An approval that a finding raises goes in the list, and the finding says so in
+      place of a nested question.
+    - Where a mode asks by card, a merge goes on the merge card and has its own `DC`
+      in the reply, not a line in the list. The list follows the `workstream-primary`
+      skill's "Modes" like any other ask. Through the asynchronous channel each action is its own item,
+      because an item there has one verdict.
+    - A merge's own `DC` takes the list's form with one action in it, is exempt from
+      the workable alternative in the same way, and counts as the printed plan in the
+      same way.
 - **`## Operator steps`**, only when the operator has something to do: run a
   command, review a page, paste a result back. Items are `OS1`, `OS2`, and so on.
   A pull request waiting on the operator's merge is named by its full URL, every
@@ -304,7 +345,8 @@ In this order:
   back, decide whether X is viable"). `R` items, cap 4, or the single prose line
   `None.`
 - **`## Came up while doing it`**: what was found along the way. `CU` items, cap
-  3, or the single prose line `None.`
+  3, or the single prose line `None.` An approval a `CU` raises goes in the approval
+  list, not in a `Q` under it.
 - The queue line where one applies. It is not checked.
 
 Recommended next and Came up are both required, so an omitted section and an
@@ -319,7 +361,8 @@ owed when:
 
 - the operator asks for it ("expand"); or
 - the reply proposes a state change the operator has not already approved. That is
-  the agent's judgement, and the checker cannot detect it.
+  the agent's judgement, and the checker cannot detect it. An approval list printed
+  in the reply counts as the printed plan, so the full shape is not owed for it.
 
 ### Inferring the shape
 
@@ -444,7 +487,8 @@ fenced STATUS line is not read as the footer. A `status:` finding is report-only
 - It is never a silent default. A reply that is not exactly "aria" (case and
   trailing punctuation aside) is not one.
 - It approves a recommended option that is a write only if that reply printed the
-  plan, which under the trigger above means it was in the full shape.
+  plan, which under the trigger above means it was in the full shape. An approval
+  list counts as the printed plan.
 - Queue items are unchanged: their verdict is the queue service's to judge.
 
 ---
@@ -607,6 +651,10 @@ is why that line matters more once the cap is gone.
 Ambiguity in the request lands here as a clarification rather than needing its
 own section.
 
+What a `DC` may offer, and how an approval that is not a choice is listed, are set
+once, in the condensed shape's `Decisions and clarifications` bullet. Both shapes
+follow it.
+
 ```markdown
 ## Decisions and clarifications
 - DC1 Should the compliance script fail a turn, or only report it?
@@ -690,7 +738,8 @@ That line is a finding, not an apology. An ad-hoc path named out loud is how
 the gap gets a ticket instead of becoming habit.
 
 The autonomy line makes the conditional-autonomy rule auditable. It currently
-gets applied silently, which means a wrong call is invisible.
+gets applied silently, which means a wrong call is invisible. It names the test the
+action passed, or the standing approval it acted under.
 
 ### 2. Premises acted on
 
@@ -749,6 +798,8 @@ Repeats, maximum three.
   - If ignored: the agent keeps describing checks it cannot perform
 ```
 
+An approval an item raises goes in the approval list, not in a `Q` under it.
+
 ### 5. Recommended next
 
 ```markdown
@@ -767,7 +818,8 @@ interleaving - the reader should be able to stop at the rule and have a
 complete thought.
 
 Each block keeps its own `Decisions and clarifications` and its own
-recommendations list. **The blocks stack; they do not merge.**
+recommendations list. **The blocks stack; they do not merge.** The approval list,
+when there is one, sits in the execution block.
 
 ### Rejected: one shared decisions section at the bottom of a mixed turn
 
@@ -1250,7 +1302,7 @@ Mechanically decidable:
 **Not decidable, and the script must say so in its own output:**
 
 - Whether a reply proposes a state change the operator has not approved, and so owes
-  the full shape
+  the full shape (an approval list counts as the printed plan and does not owe it)
 - Whether each result in the Summary has its own pointer
 
 - Whether evidence actually supports the claim it sits under
