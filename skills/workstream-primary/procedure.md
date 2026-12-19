@@ -149,6 +149,8 @@ unanswered item and reposts them in the most recent response as fresh items.
 - Each goes in as a fresh DC, in that one reply, numbered as the response-shape spec
   numbers that reply: from DC1 after an operator message, and above the previous
   reply's highest DC in a continuation reply.
+- An approval still unanswered joins the new reply's approval list and gets no `DC`
+  of its own.
 - An item is unanswered until an operator message answers it.
 - Two unanswered items that ask the same thing merge into one DC that cites both.
 
@@ -248,11 +250,66 @@ operator's turn. For a primary that means:
 Why: a question left in prose gets lost, and some of what a session wants to ask is
 not a real decision.
 
-- **Do not ask; act and say so.** Read-only checks. A pickup whose live state
-  matches the seed. A standing ruling. Archiving after a confirmed handoff.
-  The next step of an already-approved plan.
+- **Ask only a real choice.** Where an action has a workable alternative, ask, as a
+  choice, unless it is execution detail, which needs no approval. With none, act and
+  say so when any of these is true:
+  - It only changes bookkeeping, the evidence is on record, and it can be undone.
+  - It can quote the operator's words, a ruling or an approved plan step that already
+    says it.
+  - Its effect stays inside its own branch, ticket or scratch folder, and it does not
+    decide how the work is solved.
+  - Every alternative breaks a rule, a ruling, a failing check or a Done-when line it
+    can cite.
+  - There is exactly one fix, inside its scope, that costs the operator nothing.
+
+  These stay as examples: read-only checks. A pickup whose live state matches the
+  seed. A standing ruling. Archiving after a confirmed handoff. The next step of an
+  already-approved plan.
+- **Say what you did without asking.** Put it in the Summary under the lead-in
+  `Decided without asking`, one line each, with how to undo it. In the full shape it
+  goes on the `Autonomy` line. A read, and what this skill's other sections already
+  have the primary do, are not listed.
+- **Always ask,** whatever the test says, when the action changes, or could change:
+  - data or hardware that cannot be put back
+  - a production host
+  - credentials or keys
+  - money or usage budget
+  - another person's access
+  - a public place
+  - another workstream's tickets or files
+  - an approved test
+
+  Reading any of them is free, as "Reads and searches proceed freely" says. An action
+  that passes the test and is also on an always-ask list is still asked, unless it is
+  already approved, a standing approval covers it, or the other sections of this
+  skill already have the primary do it.
+- **Also always ask before a choice that sets a pattern or departs from one,** however
+  small the change that carries it: the language or entry point of code the repository
+  keeps, where a kind of code lives, the shape of a test suite, or a new top-level
+  script. The language of a throwaway command or working file stays execution detail,
+  and needs no approval.
+- **What is not asked again.**
+  - An action already approved, by name or in an approved plan that names it, even
+    when it is on an always-ask list.
+  - What this skill's other sections already have the primary do.
+  - The steps of an approved plan, which are not asked again. A ticket marked ready
+    for an agent is that plan. The one exception is a step on an always-ask list in a
+    ticket that is only marked ready: marking it ready does not approve it.
+- **The test is not the only rule.** It does not replace an approval that a rule names
+  for one kind of action, such as a merge, a new ticket or a write outside the
+  workspace: that action needs its approval or a standing approval. For a session
+  running this skill, an action that passes the test is the exception to the general
+  rule that writes, edits and commands are outlined first. Every other session keeps
+  that rule.
+- **Before handing a ticket over,** look in it for a step on an always-ask list that
+  the operator has not approved. Ask about that step first, and hand the ticket over
+  once it is answered. A ticket with no such step goes to a worker without asking.
 - **Batch drafted writes.** Approval stays required, as `AGENTS.md` says. Every
-  write drafted in a turn goes into one plan approval.
+  write drafted in a turn goes into one plan approval, which is the reply's approval
+  list where the response-shape rule asks for one. In a mode that asks by card, a
+  merge goes on its card and the list follows Modes, below. Through the asynchronous
+  channel each action is its own item. A standing approval, where the profile grants
+  one, removes the ask, including for an action on an always-ask list.
 - **Incidental findings** get a verdict out loud, as `AGENTS.md` ("Conduct") says,
   and a tangent goes to a session of its own as `.claude/rules/claude-code.md`
   ("Tangents") says. Before proposing a ticket, search the tracker for a duplicate,
@@ -265,7 +322,8 @@ not a real decision.
 - **Ask the fact.** When the "Would change my answer" condition is something the
   operator knows, ask that ("Are these docs finished?") instead of an a/b.
 - **Every question is a numbered DC in the Decisions section,** never a Q in prose.
-  Its form and numbering are `.github/rules/response-shape.md`'s.
+  Its form and numbering are `.github/rules/response-shape.md`'s. An approval that is
+  not a choice goes in that reply's approval list instead.
 - **Cards in local remote.** In local remote mode (Modes, below) every ask goes on a
   card: the merge card, the scroll-back card, or a question card. The DCs themselves
   still go in the reply.

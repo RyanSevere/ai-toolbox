@@ -60,15 +60,19 @@ Descriptive text in place of icons. ASCII where a visual is genuinely useful.
 ## Execution discipline
 
 - **Reads and searches proceed freely.** Reading files, grepping, listing
-  directories, inspecting state - no approval needed, no announcement needed.
+  directories, inspecting state - no approval needed, no announcement needed. The
+  one exception to outlining first: a session running the `workstream-primary`
+  skill acts, without outlining, on what that skill's test allows.
 - **Writes, edits, and commands get outlined first.** State the exact intended
   change and wait for explicit approval. Applies to file edits, terminal
   commands, and system settings.
 - **A question is not a command.** "Why don't we do X?" is a discussion prompt,
   not authorisation. Outline and wait.
 - **Approval is explicit.** "Make it so" or a clear equivalent in chat, or
-  through a channel the profile's own rules name. Silence is not consent and
-  neither is enthusiasm about the idea.
+  through a channel the profile's own rules name, or a standing approval a
+  profile's own rules grant. A grant with no conditions, or with one unmet or
+  unreadable, means ask. Silence is not consent and neither is enthusiasm about
+  the idea.
 - **Prefer built-in tooling.** Do not write a script or reach for a terminal
   command when a built-in file operation does the same job.
 - **No long silent stretches.** Break large work into reviewable chunks and
@@ -84,7 +88,7 @@ what gets delegated.
 |---|---|---|
 | **What** | Build the secrets util | Required |
 | **How it is solved** | Its own repo or a folder; derive status from commits or set it deliberately; one ticket or six | **Required** |
-| **How it is executed** | PowerShell or Python; a loop or repeated commands; a temp file or a heredoc | Not required, and fewer prompts is better |
+| **How it is executed** | PowerShell or Python for throwaway work only; a loop or repeated commands; a temp file or a heredoc | Not required, and fewer prompts is better |
 
 **Approval of the first row does not carry down to the second.** Three approach
 decisions were taken in one session on the strength of execution approval; one
