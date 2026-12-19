@@ -70,9 +70,14 @@ on it as if it were the ruling.
 
 ## `refined`, then `agent-ready` or `ready`
 
-Propose each; apply it only after the operator approves. Meeting the checklist
-is necessary and not sufficient: meeting the requirements in letter is not
-meeting them with quality, and quality needs the operator's subjective review.
+Meeting the checklist is necessary and not sufficient: meeting the requirements
+in letter is not meeting them with quality. The ticket-review skill supplies that
+check. A ticket that passes it gets both `refined` and `agent-ready`, and the
+operator is not asked for either.
+
+A ticket with a part for the operator, which is `ready` and not `agent-ready`,
+keeps the earlier rule: propose each label, and apply it only after the operator
+approves.
 
 - `refined` goes on when the checklist above is met, blocked or not, research
   or not. It is this role's finishing mark.

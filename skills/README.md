@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/skills/README.md
 # Created by: Ryan Severe
 # Created: 2026-11-09
-# Last Updated: 2026-12-13
+# Last Updated: 2026-12-18
 # Description: What a skill is - a procedure invoked by intent, as against a
 #              rule applied by scope - and how the skill files are written.
 ################################################################################
@@ -113,6 +113,7 @@ Not everything is. A skill for something done once is overhead.
 | `sync-rules` | Render a profile's rules into a consuming repo |
 | `handoff` | Write or pick up the note one session leaves so another can continue the work |
 | `spec-gate` | Check an agent-ready ticket or a factory `SPEC.md` against the spec format, refusing every rule it breaks |
+| `ticket-review` | Have a ticket that passed the spec gate read for sense by a new read-only reviewer each round, record the verdict on the ticket, and run the daily review batch |
 | `exchange` | Coordinate chats live in one repository at once through an exchange log, appending through a locked tool so no entry is lost |
 | `delegate` | Hand settled work to a subagent through a written brief, and review its result before anything ships |
 | `route-change` | Decide whether a change to rule source belongs in the core or a profile, and audit a profile's seeds for items that read as core |
