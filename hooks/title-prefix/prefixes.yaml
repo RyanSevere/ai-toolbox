@@ -3,7 +3,7 @@
 # Path: {PROJECT_ROOT}/hooks/title-prefix/prefixes.yaml
 # Created by: Ryan Severe
 # Created: 2026-11-21
-# Last Updated: 2026-12-17
+# Last Updated: 2026-12-21
 # Description: The core's default session-title status prefixes and the rule
 #              each one is graded by. hook.py reads the rendered copy beside
 #              it. A profile replaces this list whole with a title_prefixes
@@ -49,6 +49,8 @@
 # Rules: ask = the reply must carry an open ask (a "## Decisions and clarifications" or
 # "## Operator steps" heading after the reply marker); no-ask = it must not; unchecked = not
 # graded. A title that matches no entry is not graded.
+# An entry may also carry activity: waiting (the session waits on something it started) or
+# over (its work is over). The activity hook reads it; an entry without it is idle between turns.
 prefixes:
   - prefix: needs you
     rule: ask
@@ -56,21 +58,26 @@ prefixes:
     rule: unchecked
   - prefix: pending push
     rule: no-ask
+    activity: waiting
   # Waiting on the session's own workers to finish what it handed them.
   - prefix: pending workers
     rule: no-ask
+    activity: waiting
   # Waiting on the session's own pull request's checks.
   - prefix: pending ci
     rule: no-ask
+    activity: waiting
   # Waiting only on a background task the session started, with no pull request involved.
   - prefix: pending task
     rule: no-ask
+    activity: waiting
   - label: "pending <name>"
     pattern: "pending .+"
     rule: no-ask
   # The workstream's objective is done, nothing is pending, ready for cleanup and archive.
   - prefix: complete
     rule: no-ask
+    activity: over
   # Something unattended, named by <x>, runs overnight and the session resumes on it in
   # the morning. An ask held for the desk, overnight or in an away hold, is
   # "holding pending desk", never this.
@@ -80,6 +87,7 @@ prefixes:
   - label: "parked until <x>"
     pattern: "parked until .+"
     rule: unchecked
+    activity: over
   # Set by a primary as its first call of every turn and replaced before the reply, so a
   # title that still reads "working" after the turn ended means the turn was cut off.
   - prefix: working
