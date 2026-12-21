@@ -307,6 +307,34 @@ class Sends(CommandCase):
         self.assertEqual(self.only_request()["body"]["action"], "clear")
 
 
+class UnencodableNames(CommandCase):
+    """Done when: a name the output's code page cannot hold is shown, not a traceback."""
+
+    def run_process(self, *argv: str) -> subprocess.CompletedProcess:
+        env = {**os.environ, URL_VAR: self.service.url, TOKEN_VAR: TOKEN,
+               "PYTHONIOENCODING": "cp1252"}
+        return subprocess.run([sys.executable, "-B", str(ROOT / "activity.py"), *argv],
+                              env=env, capture_output=True, timeout=20)
+
+    def test_list_with_an_arrow_in_a_name_exits_0_with_no_traceback(self):
+        self.service.respond = lambda request: (200, {"products": [
+            {"key": "alpha", "name": "Alpha \u2192 Suite", "components": [],
+             "capabilities": []}]})
+        ran = self.run_process("list")
+        self.assertEqual((ran.returncode, ran.stderr), (0, b""))
+        self.assertIn(b"alpha", ran.stdout)
+
+    def test_a_refusal_naming_an_arrow_exits_1_with_no_traceback(self):
+        self.service.respond = lambda request: (422, {
+            "error": "unknown component", "field": "component",
+            "nearest": [{"value": "c2", "name": "Render \u2192 Pages"}]})
+        ran = self.run_process("set", "--workstream", "w", "--product", "alpha",
+                               "--component", "cc")
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertNotIn(b"Traceback", ran.stderr)
+        self.assertIn(b"c2", ran.stderr)
+
+
 class Refusals(CommandCase):
     """Done when: a refused name prints the matches and exits 1."""
 

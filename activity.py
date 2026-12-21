@@ -300,6 +300,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # a name the code page cannot hold is shown as ?
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     if args.action != "list" and not args.workstream.strip():
         parser.error("--workstream must not be empty")
     if args.action in ("set", "tangent"):
