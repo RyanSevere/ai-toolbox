@@ -521,12 +521,10 @@ class Quiet(CommandCase):
         for label, respond, argv, env in self.scenarios():
             with self.subTest(case=label):
                 self.service.respond = respond
-                address = env.get(URL_VAR, self.service.url)
+                address = env.get(URL_VAR) or self.service.url
+                port = str(self.service.server.server_address[1])
                 code, out, err = self.run_command(*argv, **env)
-                for secret in (TOKEN, address, self.service.url, str(self.service.server.server_address[1]),
-                               "127.0.0.1"):
-                    if secret == "127.0.0.1" and label == "map":
-                        continue
+                for secret in (TOKEN, address, self.service.url, port, "127.0.0.1"):
                     self.assertNotIn(secret, out + err, f"{label}: exit {code}")
 
     def test_a_connection_failure_does_not_name_the_address(self):
@@ -673,8 +671,8 @@ class HookActions(HookCase):
             "workstream"], "alpha - beta - gamma")
 
     def test_the_latest_title_of_this_session_is_the_one_used(self):
-        path = self.transcript(("self", f"working - first"), ("other", "working - not me"),
-                               ("self", f"pending ci - second"))
+        path = self.transcript(("self", "working - first"), ("other", "working - not me"),
+                               ("self", "pending ci - second"))
         body = {"hook_event_name": "Stop", "session_id": "sess-1",
                 "transcript_path": str(path)}
         subprocess.run([sys.executable, "-B", str(self.hook), "--tool", "claude"],
