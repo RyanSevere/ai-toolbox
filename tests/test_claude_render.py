@@ -47,6 +47,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -645,6 +646,95 @@ class TitlePrefixes(unittest.TestCase):
     def test_the_example_profile_documents_the_key(self):
         text = (EXAMPLE / "profile.yaml").read_text(encoding="utf-8")
         self.assertIn("\n# title_prefixes:", text)
+
+    def test_the_example_profile_documents_the_activity_mark(self):
+        text = (EXAMPLE / "profile.yaml").read_text(encoding="utf-8")
+        self.assertIn("activity:", text.split("# title_prefixes:", 1)[1].split("\ndefaults:")[0])
+
+    WITH_ACTIVITY = [{"prefix": "blocked", "rule": "ask", "activity": "waiting"},
+                     {"label": "gone <x>", "pattern": "gone .+", "rule": "unchecked",
+                      "activity": "over"},
+                     {"prefix": "idle", "rule": "unchecked"}]
+
+    def test_an_activity_mark_renders_with_its_entry(self):
+        self.assertEqual(self.entries(self.plan(title_prefixes=self.WITH_ACTIVITY)),
+                         self.WITH_ACTIVITY)
+
+    def test_the_rendered_vocabulary_with_marks_is_one_the_hook_loads(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "title_prefix_hook", sync.ROOT / "hooks" / "title-prefix" / "hook.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "prefixes.yaml"
+            path.write_text(self.plan(title_prefixes=self.WITH_ACTIVITY)[self.RENDERED],
+                            encoding="utf-8")
+            self.assertEqual(hook.load_entries(path), self.WITH_ACTIVITY)
+
+    def test_the_cores_default_renders_its_marks(self):
+        marks = {e.get("prefix") or e["label"]: e["activity"]
+                 for e in self.entries(self.plan()) if "activity" in e}
+        self.assertEqual(marks, {"pending push": "waiting", "pending workers": "waiting",
+                                 "pending ci": "waiting", "pending task": "waiting",
+                                 "complete": "over", "parked until <x>": "over"})
+
+    def test_a_bad_activity_mark_refuses_the_render_naming_the_entry(self):
+        for label, mark in (("unknown", "later"), ("empty", ""), ("a number", 3),
+                            ("a list", ["over"]), ("idle is the absence", "idle")):
+            with self.subTest(case=label):
+                with self.assertRaises(sync.SyncError) as caught:
+                    self.plan(title_prefixes=[{"prefix": "a", "rule": "ask"},
+                                              {"prefix": "b", "rule": "ask", "activity": mark}])
+                self.assertIn("title_prefixes[1]", str(caught.exception))
+                self.assertIn("activity", str(caught.exception))
+
+    def test_the_other_unknown_keys_are_still_refused(self):
+        with self.assertRaises(sync.SyncError):
+            self.plan(title_prefixes=[{"prefix": "a", "rule": "ask", "note": "x"}])
+        with self.assertRaises(sync.SyncError):
+            self.plan(title_prefixes=[{"pattern": "a.+", "rule": "ask", "activity": "over"}])
+
+
+class ActivityEvents(unittest.TestCase):
+    """The four events and the list form render for Claude Code and are refused for a tool that
+    has no such event."""
+
+    def hooks(self, plan: sync.Plan) -> dict:
+        return json.loads(plan[".claude/settings.json"])["hooks"]
+
+    def test_the_shipped_activity_hook_registers_under_five_claude_code_events(self):
+        plan = sync.build_plan("t", {"hooks": True}, DEFAULTS, SHA,
+                               {**MANIFEST, "tools": ["claude"]}, profile_dir=EXAMPLE)
+        hooks = self.hooks(plan)
+        for native in ("UserPromptSubmit", "Stop", "Interrupt", "StopFailure", "SessionEnd"):
+            with self.subTest(native=native):
+                commands = [h["command"] for group in hooks[native] for h in group["hooks"]]
+                self.assertTrue([c for c in commands if "/activity/hook.py" in c], commands)
+
+    def test_the_activity_hook_is_not_rendered_for_the_other_tools(self):
+        plan = sync.build_plan("t", {"hooks": True}, DEFAULTS, SHA,
+                               {**MANIFEST, "tools": ["claude", "cursor", "copilot"]},
+                               profile_dir=EXAMPLE)
+        self.assertFalse([k for k in plan if k.startswith(".cursor/") and "activity" in k])
+        self.assertNotIn("activity", plan.get(".cursor/hooks.json", ""))
+
+    def test_a_hook_on_a_new_event_is_refused_for_a_tool_that_has_none(self):
+        for event in ("turn.start", "turn.interrupted", "turn.failed", "session.end"):
+            for tool in ("cursor", "copilot"):
+                with self.subTest(event=event, tool=tool):
+                    spec = {"event": event, "kind": "observer", "run": ["x"], "tools": [tool]}
+                    with self.assertRaises(sync.SyncError) as caught:
+                        sync.hook_spec(spec, "hooks/x/hook.yaml")
+                    self.assertIn(event, str(caught.exception))
+
+    def test_the_list_form_is_checked_per_event_per_tool(self):
+        spec = {"event": ["turn.end", "turn.start"], "kind": "observer", "run": ["x"],
+                "tools": ["claude", "cursor"]}
+        with self.assertRaises(sync.SyncError) as caught:
+            sync.hook_spec(spec, "hooks/x/hook.yaml")
+        self.assertIn("turn.start", str(caught.exception))
+        self.assertEqual(sync.hook_spec({**spec, "tools": ["claude"]}, "w")["tools"], ["claude"])
 
 
 if __name__ == "__main__":
