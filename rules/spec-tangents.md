@@ -143,6 +143,12 @@ Say what is being left, and say it on the way out rather than afterwards:
 On return, say what the tangent was a tangent *from*. A stack that is never
 popped out loud is a stack nobody remembers pushing.
 
+Where `AGENT_ACTIVITY_URL` and `AGENT_ACTIVITY_TOKEN` are set, say it to the activity
+service too, so the operator's board shows it: on leaving, run
+`python .github/scripts/activity.py tangent --workstream "<session name>"` with the
+arguments of `set` (`--product` and `--component`, or `--other`); on returning, run
+`activity.py back --workstream "<session name>"`. Where they are not set, skip it.
+
 At the end of a reply, **separate what finishes the original request from what
 was found along the way.** Listing both under one heading is what makes a
 tangent look like progress on the thing that was asked for.

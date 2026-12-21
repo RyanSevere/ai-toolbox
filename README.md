@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/README.md
 # Created by: Ryan Severe
 # Created: 2026-11-08
-# Last Updated: 2026-12-18
+# Last Updated: 2026-12-21
 # Description: The front page of the ai-toolbox repository - what it is for,
 #              how to start a profile, how to ask for a change, a map of the
 #              repository, and how to install and test it. The design material
@@ -165,6 +165,7 @@ This repository is public, so the issue must name nothing of your own.
 | `skills/` | Skills. | Yes |
 | `tests/` | The test suite and its runner. | Only the runner and selector, as `.githooks/lib/run_shard.py` and `.githooks/lib/select_tests.py` |
 | `workflows/` | GitHub Actions workflow files. | Yes |
+| `activity.py` | Tells a service what a workstream is working on, when `AGENT_ACTIVITY_URL` and `AGENT_ACTIVITY_TOKEN` are set; does nothing where they are not. | Yes, as `.github/scripts/activity.py` |
 | `cleanup.py` | Removes what a finished workstream owns in `scratch/`. | Yes, as `.github/scripts/cleanup.py` |
 | `consent.py` | Writes gate flags after a typed yes. | No |
 | `gate_lists.py` | Builds the one-way gates' pattern files from a profile. | No |

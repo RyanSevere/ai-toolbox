@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/.claude/hooks/title-prefix/hook.py
 # Created by: Ryan Severe
 # Created: 2026-11-21
-# Last Updated: 2026-11-26
+# Last Updated: 2026-12-21
 # Description: Claude Code Stop hook. Reads the session's latest title from the
 #              transcript and grades its status prefix against the reply, by the
 #              rules in prefixes.yaml beside this file. A stale prefix sends the
@@ -47,50 +47,24 @@
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import hookio  # noqa: E402  - the shared runtime library, rendered beside this hook's folder
+# The title reading, shared with the activity hook.
+from titles import SEPARATOR, TITLE_TOOL, latest_title, load_entries, match  # noqa: E402,F401
 
 # The vocabulary, rendered beside this file.
 PREFIXES = Path(__file__).resolve().parent / "prefixes.yaml"
-TITLE_TOOL = "mcp__ccd_session_mgmt__set_session_title"
 REPLY_MARKER = "=== REPLY STARTS HERE ==="
 # An ask is a line that opens with a DC, Q or OS item ID, after any list marker. The ID form is
 # carried from the response checker's ITEM_START and QUESTION patterns in responses/shape.py,
 # which this hook cannot import (it is rendered into a different tree), with the number
 # narrowed to 1 or more.
 ASK_ITEM = re.compile(r"^(?:(?:[-*]|\d+\.)\s+)?(?:DC|Q|OS)[1-9]\d*\b")
-SEPARATOR = " - "
 SEND_BACK = 2
-
-
-def latest_title(transcript: Path) -> str | None:
-    """The title of the last set_session_title call for "self", or None when there is none.
-    OSError when the transcript cannot be read."""
-    title = None
-    with transcript.open(encoding="utf-8") as handle:
-        for line in handle:
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            message = entry.get("message") if isinstance(entry, dict) else None
-            blocks = message.get("content") if isinstance(message, dict) else None
-            if not isinstance(blocks, list):
-                continue
-            for block in blocks:
-                if not (isinstance(block, dict) and block.get("type") == "tool_use"
-                        and block.get("name") == TITLE_TOOL):
-                    continue
-                args = block.get("input")
-                if (isinstance(args, dict) and args.get("session_id") == "self"
-                        and isinstance(args.get("title"), str)):
-                    title = args["title"]
-    return title
 
 
 def has_ask(reply: str) -> bool:
@@ -108,34 +82,6 @@ def has_ask(reply: str) -> bool:
         elif not fenced and ASK_ITEM.match(text):
             return True
     return False
-
-
-def load_entries(path: Path) -> list[dict]:
-    """The vocabulary entries in file order. OSError or ValueError when unusable."""
-    import yaml  # not at import: a missing library must be a reported failure, not a crash
-
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ValueError(f"not valid YAML: {exc}") from exc
-    entries = data.get("prefixes") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        raise ValueError("no prefixes list")
-    for entry in entries:
-        if not (isinstance(entry, dict) and entry.get("rule") in ("ask", "no-ask", "unchecked")
-                and (isinstance(entry.get("prefix"), str) or isinstance(entry.get("pattern"), str))):
-            raise ValueError(f"bad entry {entry!r}")
-    return entries
-
-
-def match(entries: list[dict], prefix: str) -> dict | None:
-    """The first entry that matches the prefix, case-insensitively."""
-    for entry in entries:
-        if "prefix" in entry and prefix.lower() == entry["prefix"].lower():
-            return entry
-        if "pattern" in entry and re.fullmatch(entry["pattern"], prefix, re.IGNORECASE):
-            return entry
-    return None
 
 
 def main() -> int:

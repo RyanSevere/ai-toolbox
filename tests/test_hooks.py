@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/tests/test_hooks.py
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-12-17
+# Last Updated: 2026-12-21
 # Description: Tests for the editor safety hooks, hooks/no-secret-defaults,
 #              hooks/no-shell-file-edits, hooks/no-destructive-shell and
 #              hooks/no-generated-edits, hooks/session-start,
@@ -2097,6 +2097,58 @@ class SessionStartFreshness(unittest.TestCase):
         test writer's reading of that line, to be confirmed."""
         manifest = yaml.safe_load((HOOKS / "session-start" / "hook.yaml").read_text("utf-8"))
         self.assertGreaterEqual(manifest["timeout"], 15)
+
+
+class SharedTitles(unittest.TestCase):
+    """Two hooks now read the session title, so the reading is one shared file,
+    hooks/lib/titles.py, and the title hook imports it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.titles = load("titles_lib", HOOKS / "lib" / "titles.py")
+        cls.title_hook = load("title_prefix_for_titles", HOOKS / "title-prefix" / "hook.py")
+
+    def test_the_title_hook_uses_the_shared_reading(self):
+        for name in ("latest_title", "load_entries", "match"):
+            with self.subTest(name=name):
+                self.assertTrue(hasattr(self.titles, name))
+                self.assertEqual(getattr(self.title_hook, name).__module__, "titles")
+
+    def test_latest_title_is_the_last_one_set_for_self(self):
+        lines = []
+        for session_id, title in (("self", "a - one"), ("other", "b - two"), ("self", "c - three")):
+            block = {"type": "tool_use", "name": "mcp__ccd_session_mgmt__set_session_title",
+                     "input": {"session_id": session_id, "title": title}}
+            lines.append(json.dumps({"message": {"content": [block]}}))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.jsonl"
+            path.write_text("not json\n" + "\n".join(lines) + "\n", encoding="utf-8")
+            self.assertEqual(self.titles.latest_title(path), "c - three")
+            path.write_text("{}\n", encoding="utf-8")
+            self.assertIsNone(self.titles.latest_title(path))
+            with self.assertRaises(OSError):
+                self.titles.latest_title(Path(tmp) / "missing.jsonl")
+
+    def test_a_vocabulary_entry_may_carry_an_activity_of_waiting_or_over(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.yaml"
+            for value in ("waiting", "over"):
+                path.write_text(yaml.safe_dump({"prefixes": [
+                    {"prefix": "a", "rule": "ask", "activity": value}]}), encoding="utf-8")
+                self.assertEqual(self.titles.load_entries(path)[0]["activity"], value)
+            for value in ("idle", "later", "", 3, None):
+                with self.subTest(value=value):
+                    path.write_text(yaml.safe_dump({"prefixes": [
+                        {"prefix": "a", "rule": "ask", "activity": value}]}), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        self.titles.load_entries(path)
+
+    def test_the_default_vocabulary_marks_the_waiting_and_over_prefixes(self):
+        entries = self.titles.load_entries(TITLE_PREFIX / "prefixes.yaml")
+        marks = {e.get("prefix") or e["label"]: e["activity"] for e in entries if "activity" in e}
+        self.assertEqual(marks, {"pending push": "waiting", "pending workers": "waiting",
+                                 "pending ci": "waiting", "pending task": "waiting",
+                                 "complete": "over", "parked until <x>": "over"})
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/sync.py
 # Created by: Ryan Severe
 # Created: 2026-09-14
-# Last Updated: 2026-12-18
+# Last Updated: 2026-12-21
 # Description: Renders the core and a profile's seeds into a consuming repository's
 #              per-tool formats and stamps each output with the source SHA.
 #              Dry-run by default; --write applies. Never writes Tier 3.
@@ -556,7 +556,7 @@ def source_commit(profile_dir: Path) -> str:
     # Absolute, because the core and the profile are different folders of one repository.
     sources = (RULES_DIR, CONTEXT_DIR, SKILLS_DIR, WORKFLOWS_DIR, ACTIONS_DIR, AGENTS_DIR,
                GITHOOKS_DIR, ROOT / "consent.py", RESPONSES_DIR, ROOT / "prime.py", HOOKS_DIR,
-               EXCHANGE_DIR, ROOT / "cleanup.py",
+               EXCHANGE_DIR, ROOT / "cleanup.py", ROOT / "activity.py",
                ROOT / "tests" / "run_shard.py", ROOT / "tests" / "select_tests.py",
                CAPABILITIES_DIR, ROOT / "sync.py", profile_dir / consent.LOCK_NAME,
                profile_dir / PROFILE_NAME, profile_dir / "seeds")
@@ -698,6 +698,12 @@ HOOK_EVENTS = {
         "file.write.before": ("PreToolUse", "Write|Edit"),
         "file.write.after": ("PostToolUse", "Write|Edit"),
         "turn.end": ("Stop", None),
+        # Claude Code only. Interrupt needs Claude Code 2.1.335: an older one warns about the
+        # unknown event and keeps every other hook.
+        "turn.start": ("UserPromptSubmit", None),
+        "turn.interrupted": ("Interrupt", None),
+        "turn.failed": ("StopFailure", None),
+        "session.end": ("SessionEnd", None),
     },
     "cursor": {
         "session.start": ("sessionStart", None),
@@ -908,20 +914,37 @@ def hook_spec(spec, where: str) -> dict:
     if spec["kind"] not in HOOK_FAILS_CLOSED:
         raise SyncError(f"{where}: kind: {spec['kind']!r} is not one of "
                         f"{sorted(HOOK_FAILS_CLOSED)}")
-    if spec["event"] not in NEUTRAL_EVENTS:
-        raise SyncError(f"{where}: event: {spec['event']!r} is not a neutral event; "
-                        f"one of {NEUTRAL_EVENTS}")
+    events = hook_events(spec, where)
     tools = spec.get("tools", sorted(HOOK_EVENTS))
     if not isinstance(tools, list) or not tools:
         raise SyncError(f"{where}: tools: must be a non-empty list, of {sorted(HOOK_EVENTS)}")
     unknown_tools = sorted(set(tools) - set(HOOK_EVENTS))
     if unknown_tools:
         raise SyncError(f"{where}: tools: {unknown_tools} unknown; known {sorted(HOOK_EVENTS)}")
-    lacking = [tool for tool in sorted(tools) if spec["event"] not in HOOK_EVENTS[tool]]
-    if lacking:
-        raise SyncError(f"{where}: {lacking} have no {spec['event']} event, so the hook would "
-                        "render as guarded with nothing guarding. Leave them out with tools:")
+    for event in events:
+        lacking = [tool for tool in sorted(tools) if event not in HOOK_EVENTS[tool]]
+        if lacking:
+            raise SyncError(f"{where}: {lacking} have no {event} event, so the hook would "
+                            "render as guarded with nothing guarding. Leave them out with tools:")
     return {**spec, "tools": tools}
+
+
+def hook_events(spec: dict, where: str) -> list[str]:
+    """The neutral events a hook.yaml listens for: event: names one, or a non-empty list of
+    distinct ones. SyncError when it is neither, or names one that is not neutral."""
+    value = spec["event"]
+    events = value if isinstance(value, list) else [value]
+    if not events or not all(isinstance(event, str) for event in events):
+        raise SyncError(f"{where}: event: must be one neutral event, or a non-empty list of "
+                        f"them; one of {NEUTRAL_EVENTS}")
+    unknown = [event for event in events if event not in NEUTRAL_EVENTS]
+    if unknown:
+        raise SyncError(f"{where}: event: {unknown[0]!r} is not a neutral event; "
+                        f"one of {NEUTRAL_EVENTS}")
+    repeated = sorted({event for event in events if events.count(event) > 1})
+    if repeated:
+        raise SyncError(f"{where}: event: lists {repeated} more than once")
+    return events
 
 
 CURSOR_HOOKS = ".cursor/hooks"
@@ -993,17 +1016,18 @@ def render_cursor_hooks(sha: str, owner: str | None, profile_dir: Path,
             raise SyncError(f"sync.py is running in a virtual environment ({sys.prefix}); a hook "
                             "rendered with its interpreter stops launching when that environment "
                             "goes. Run sync.py with the base interpreter")
-        native, matcher = HOOK_EVENTS["cursor"][spec["event"]]
         # The tool is named explicitly, so hooks/lib/hookio.py reads Cursor's payload and writes
         # Cursor's verdict by this entry rather than by its no-argument default.
         run = [*run, "--tool", "cursor"]
-        entry = {"command": hook_command(run, where, sys.executable, os.name == "nt")}
-        if matcher:
-            entry["matcher"] = matcher
-        if "timeout" in spec:
-            entry["timeout"] = spec["timeout"]
-        entry["failClosed"] = HOOK_FAILS_CLOSED[spec["kind"]]
-        events.setdefault(native, []).append(entry)
+        for event in hook_events(spec, where):
+            native, matcher = HOOK_EVENTS["cursor"][event]
+            entry = {"command": hook_command(run, where, sys.executable, os.name == "nt")}
+            if matcher:
+                entry["matcher"] = matcher
+            if "timeout" in spec:
+                entry["timeout"] = spec["timeout"]
+            entry["failClosed"] = HOOK_FAILS_CLOSED[spec["kind"]]
+            events.setdefault(native, []).append(entry)
         render_hook_assets(plan, hook_dir, sha, skip=source, prefixes=prefixes)
     if events:
         for hook_dir in hook_dirs:
@@ -1054,18 +1078,19 @@ def render_claude_settings(sha: str, owner: str | None, profile_dir: Path,
         hook_dirs, found = hook_sources(profile_dir, "claude")
         for hook_dir, source, where, spec in found:
             run = claude_hook_command(spec["run"], where, owner)
-            native, matcher = HOOK_EVENTS["claude"][spec["event"]]
-            handler = {"type": "command", "command": f"{run} --tool claude"}
-            if "timeout" in spec:
-                handler["timeout"] = spec["timeout"]
-            if HOOK_FAILS_CLOSED[spec["kind"]]:
-                handler["onFailure"] = "block"
-            groups = events.setdefault(native, [])
-            group = next((g for g in groups if g.get("matcher") == matcher), None)
-            if group is None:
-                group = {"matcher": matcher, "hooks": []} if matcher else {"hooks": []}
-                groups.append(group)
-            group["hooks"].append(handler)
+            for event in hook_events(spec, where):
+                native, matcher = HOOK_EVENTS["claude"][event]
+                handler = {"type": "command", "command": f"{run} --tool claude"}
+                if "timeout" in spec:
+                    handler["timeout"] = spec["timeout"]
+                if HOOK_FAILS_CLOSED[spec["kind"]]:
+                    handler["onFailure"] = "block"
+                groups = events.setdefault(native, [])
+                group = next((g for g in groups if g.get("matcher") == matcher), None)
+                if group is None:
+                    group = {"matcher": matcher, "hooks": []} if matcher else {"hooks": []}
+                    groups.append(group)
+                group["hooks"].append(handler)
             render_hook_assets(plan, hook_dir, sha, skip=source, root=CLAUDE_HOOKS,
                                prefixes=prefixes)
         if events:
@@ -1416,6 +1441,8 @@ def selected_tools(manifest: dict, where: str = PROFILE_NAME) -> tuple[Tool, ...
 # The rules a title-prefix entry may carry: hooks/title-prefix/hook.py grades by these.
 TITLE_PREFIX_RULES = ("ask", "no-ask", "unchecked")
 TITLE_PREFIX_SHAPES = ({"prefix", "rule"}, {"label", "pattern", "rule"})
+# An entry may also carry activity: what the activity hook reports for it (hooks/README.md).
+TITLE_PREFIX_ACTIVITIES = ("waiting", "over")
 TITLE_PREFIXES_FILE = "title-prefix/prefixes.yaml"
 
 
@@ -1434,12 +1461,15 @@ def title_prefixes(manifest: dict, where: str = PROFILE_NAME) -> list[dict] | No
         raise SyncError(f"{where}: title_prefixes: must be a non-empty list of entries")
     for index, entry in enumerate(entries):
         name = f"{where}: title_prefixes[{index}]"
-        if not isinstance(entry, dict) or set(entry) not in TITLE_PREFIX_SHAPES:
+        if not isinstance(entry, dict) or set(entry) - {"activity"} not in TITLE_PREFIX_SHAPES:
             raise SyncError(f"{name} must be a mapping of exactly prefix: and rule:, or "
-                            "label:, pattern: and rule:")
+                            "label:, pattern: and rule:, and optionally activity:")
         for key, value in entry.items():
             if not isinstance(value, str) or not value.strip():
                 raise SyncError(f"{name}: {key} must be a non-empty string")
+        if "activity" in entry and entry["activity"] not in TITLE_PREFIX_ACTIVITIES:
+            raise SyncError(f"{name}: activity {entry['activity']!r} is not one of "
+                            f"{', '.join(TITLE_PREFIX_ACTIVITIES)}; leave it out for idle")
         if entry["rule"] not in TITLE_PREFIX_RULES:
             raise SyncError(f"{name}: rule {entry['rule']!r} is not one of "
                             f"{', '.join(TITLE_PREFIX_RULES)}")
@@ -2353,6 +2383,12 @@ def build_plan(target: str, cfg: dict, defaults: dict, sha: str | None, manifest
     cleaner = ROOT / "cleanup.py"
     if cleaner.exists():
         plan[".github/scripts/cleanup.py"] = render_asset(cleaner, sha)
+
+    # Tells a service what a workstream works on; the activity hook runs it for each send.
+    # It does nothing in a repository where AGENT_ACTIVITY_URL is not set.
+    reporter = ROOT / "activity.py"
+    if reporter.exists():
+        plan[".github/scripts/activity.py"] = render_asset(reporter, sha)
 
     # Off unless a target opts in with `hooks: true`, pending the hook design review. Each
     # adapter renders only when its tool is chosen. Claude Code's file also carries the
