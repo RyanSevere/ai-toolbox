@@ -182,6 +182,13 @@ class BuildPlan(unittest.TestCase):
                 plan = build_plan(name, cfg, DEFAULTS, SHA, MANIFEST)
                 self.assertIn("def apply", plan.get(".github/scripts/cleanup.py", ""))
 
+    def test_the_activity_command_reaches_every_target(self):
+        """Intent: `.github/scripts/activity.py` exists, rendered into every target."""
+        for name, cfg in live_targets().items():
+            with self.subTest(target=name):
+                plan = build_plan(name, cfg, DEFAULTS, SHA, MANIFEST)
+                self.assertIn("AGENT_ACTIVITY_URL", plan.get(".github/scripts/activity.py", ""))
+
     def test_the_test_selector_reaches_every_target(self):
         """Intent: a consumer selects its tests from its `run:` line through
         .githooks/lib/run_shard.py and .githooks/lib/select_tests.py, rendered beside the gate."""
@@ -1673,9 +1680,105 @@ class ClaudeSettings(unittest.TestCase):
                 ("shell.before", "PreToolUse", "Bash|PowerShell"),
                 ("file.write.before", "PreToolUse", "Write|Edit"),
                 ("file.write.after", "PostToolUse", "Write|Edit"),
-                ("turn.end", "Stop", None)):
+                ("turn.end", "Stop", None),
+                ("turn.start", "UserPromptSubmit", None),
+                ("turn.interrupted", "Interrupt", None),
+                ("turn.failed", "StopFailure", None),
+                ("session.end", "SessionEnd", None)):
             with self.subTest(neutral=neutral):
                 self.assertEqual(sync.HOOK_EVENTS["claude"][neutral], (native, matcher))
+
+    LISTED = ('event: [turn.start, turn.end, turn.interrupted, turn.failed, session.end]\n'
+              'kind: observer\ntools: [claude]\n'
+              'run: ["{python}", "{hooks}/watch/hook.py"]\ntimeout: 10\n')
+
+    def test_the_four_new_events_have_no_name_in_the_other_tools(self):
+        for event in ("turn.start", "turn.interrupted", "turn.failed", "session.end"):
+            for tool in ("cursor", "copilot"):
+                with self.subTest(event=event, tool=tool):
+                    self.assertNotIn(event, sync.HOOK_EVENTS[tool])
+
+    def test_a_list_of_events_renders_one_entry_under_each_native_event(self):
+        hooks = self.settings(self.plan({"watch/hook.yaml": self.LISTED,
+                                         "watch/hook.py": "pass\n"}))["hooks"]
+        self.assertEqual(sorted(hooks), ["Interrupt", "SessionEnd", "Stop", "StopFailure",
+                                         "UserPromptSubmit"])
+        for native, groups in hooks.items():
+            with self.subTest(native=native):
+                self.assertEqual(len(groups), 1)
+                self.assertNotIn("matcher", groups[0])
+                (entry,) = groups[0]["hooks"]
+                self.assertEqual(entry["command"],
+                                 'python "${CLAUDE_PROJECT_DIR}/.claude/hooks/watch/hook.py" '
+                                 '--tool claude')
+                self.assertEqual((entry["type"], entry["timeout"]), ("command", 10))
+                self.assertNotIn("onFailure", entry)
+
+    def test_a_list_of_one_event_renders_as_that_event(self):
+        body = self.LISTED.replace("[turn.start, turn.end, turn.interrupted, turn.failed, "
+                                   "session.end]", "[turn.start]")
+        hooks = self.settings(self.plan({"watch/hook.yaml": body,
+                                         "watch/hook.py": "pass\n"}))["hooks"]
+        self.assertEqual(list(hooks), ["UserPromptSubmit"])
+
+    def test_a_single_event_still_renders_as_before(self):
+        hooks = self.settings(self.plan({"guard/hook.yaml": self.GUARD}))["hooks"]
+        self.assertEqual(list(hooks), ["PreToolUse"])
+
+    def test_a_list_shares_a_group_with_a_hook_on_the_same_event(self):
+        plain = self.WATCH.replace("file.write.after", "turn.start")
+        hooks = self.settings(self.plan({"watch/hook.yaml": plain, "w2/hook.yaml": self.LISTED,
+                                         "w2/hook.py": "pass\n"}))["hooks"]
+        self.assertEqual(len(hooks["UserPromptSubmit"]), 1)
+        self.assertEqual(len(hooks["UserPromptSubmit"][0]["hooks"]), 2)
+
+    def test_a_list_for_a_tool_that_has_no_such_event_is_refused_naming_it(self):
+        body = self.LISTED.replace("tools: [claude]\n", "tools: [claude, cursor]\n")
+        with self.assertRaises(sync.SyncError) as caught:
+            self.plan({"watch/hook.yaml": body, "watch/hook.py": "pass\n"})
+        message = str(caught.exception)
+        self.assertIn("cursor", message)
+        self.assertIn("turn.start", message)
+
+    def test_a_list_with_no_tools_key_is_refused_for_the_tools_without_the_events(self):
+        body = self.LISTED.replace("tools: [claude]\n", "")
+        with self.assertRaises(sync.SyncError) as caught:
+            self.plan({"watch/hook.yaml": body, "watch/hook.py": "pass\n"})
+        self.assertIn("copilot", str(caught.exception))
+
+    def test_a_bad_list_is_refused(self):
+        for label, value in (("empty", "[]"), ("unknown", "[turn.start, turn.nope]"),
+                             ("repeated", "[turn.start, turn.start]"),
+                             ("not strings", "[turn.start, 3]"), ("nested", "[[turn.start]]"),
+                             ("a mapping", "{a: b}")):
+            with self.subTest(case=label):
+                body = self.LISTED.replace(
+                    "[turn.start, turn.end, turn.interrupted, turn.failed, session.end]", value)
+                with self.assertRaises(sync.SyncError) as caught:
+                    self.plan({"watch/hook.yaml": body, "watch/hook.py": "pass\n"})
+                self.assertIn("event", str(caught.exception))
+
+    def test_the_cursor_adapter_renders_a_list_of_events_it_has(self):
+        body = ('event: [shell.before, turn.end]\nkind: observer\ntools: [cursor]\n'
+                'run: ["{python}", "{hooks}/watch/hook.py"]\n')
+        files = {"watch/hook.yaml": body, "watch/hook.py": "pass\n"}
+        with mock.patch.object(sync, "HOOKS_DIR", self.tree(files)):
+            plan = build_plan("t", {"hooks": True}, DEFAULTS, SHA,
+                              {**MANIFEST, "tools": ["cursor"]})
+        hooks = json.loads(plan[".cursor/hooks.json"])["hooks"]
+        self.assertEqual(sorted(hooks), ["beforeShellExecution", "stop"])
+
+    def test_the_real_activity_hook_renders_for_claude_code_with_its_timeout(self):
+        plan = build_plan("t", {"hooks": True}, DEFAULTS, SHA, self.CLAUDE_ONLY)
+        hooks = self.settings(plan)["hooks"]
+        for native in ("UserPromptSubmit", "Stop", "Interrupt", "StopFailure", "SessionEnd"):
+            with self.subTest(native=native):
+                mine = [h for group in hooks[native] for h in group["hooks"]
+                        if "/activity/hook.py" in h["command"]]
+                self.assertEqual(len(mine), 1)
+                self.assertGreaterEqual(mine[0]["timeout"], 5)
+        self.assertIn(".claude/hooks/activity/hook.py", plan)
+        self.assertIn(".claude/hooks/lib/titles.py", plan)
 
     def test_there_is_no_reply_event_so_a_hook_on_it_must_leave_claude_out(self):
         body = self.GUARD.replace("shell.before", "reply.after").replace("permission", "observer")
