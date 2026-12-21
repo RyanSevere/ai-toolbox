@@ -1726,7 +1726,7 @@ class ClaudeSettings(unittest.TestCase):
         self.assertEqual(list(hooks), ["PreToolUse"])
 
     def test_a_list_shares_a_group_with_a_hook_on_the_same_event(self):
-        plain = self.WATCH.replace("file.write.after", "turn.start")
+        plain = self.WATCH.replace("file.write.after", "turn.start") + "tools: [claude]\n"
         hooks = self.settings(self.plan({"watch/hook.yaml": plain, "w2/hook.yaml": self.LISTED,
                                          "w2/hook.py": "pass\n"}))["hooks"]
         self.assertEqual(len(hooks["UserPromptSubmit"]), 1)
