@@ -893,5 +893,47 @@ class HookTurnStartNotKnown(HookCase):
         self.assertEqual(self.fire("UserPromptSubmit"), (0, "", ""))
 
 
+class HookDecision(unittest.TestCase):
+    """The decision and the action, called in this process: which prefix entry a title has."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        sys.path.insert(0, str(HOOKS / "lib"))
+        spec = importlib.util.spec_from_file_location("activity_hook", HOOKS / "activity" / "hook.py")
+        cls.hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.hook)
+        import titles
+        cls.entries = titles.load_entries(HOOKS / "title-prefix" / "prefixes.yaml")
+
+    def test_a_title_with_a_prefix_and_a_name_gives_the_name_and_its_entry(self):
+        name, entry = self.hook.workstream("pending push - alpha", self.entries)
+        self.assertEqual((name, entry["activity"]), ("alpha", "waiting"))
+
+    def test_a_second_separator_stays_in_the_name(self):
+        self.assertEqual(self.hook.workstream("working - a - b", self.entries)[0], "a - b")
+
+    def test_a_title_that_is_not_a_workstream_gives_none(self):
+        for title in (None, "working", "working - ", "working -", " - alpha", "unlisted - alpha"):
+            with self.subTest(title=title):
+                self.assertIsNone(self.hook.workstream(title, self.entries))
+
+    def test_the_prefix_and_name_are_read_without_the_entries(self):
+        self.assertEqual(self.hook.title_parts("working - alpha"), ("working", "alpha"))
+        for title in (None, "working", "working - "):
+            with self.subTest(title=title):
+                self.assertIsNone(self.hook.title_parts(title))
+
+    def test_actions_for_each_event(self):
+        entry = {"activity": "waiting"}
+        hook = self.hook
+        self.assertEqual(hook.actions("UserPromptSubmit", entry), ["turn-start"])
+        self.assertEqual(hook.actions("Stop", entry), ["turn-end", "--then", "waiting"])
+        self.assertEqual(hook.actions("Stop", {}), ["turn-end", "--then", "idle"])
+        for event in ("Interrupt", "StopFailure"):
+            self.assertEqual(hook.actions(event, entry), ["turn-end", "--then", "idle"])
+        self.assertEqual(hook.actions("SessionEnd", entry), ["turn-end", "--then", "over"])
+
+
 if __name__ == "__main__":
     unittest.main()
