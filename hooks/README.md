@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/hooks/README.md
 # Created by: Ryan Severe
 # Created: 2026-11-09
-# Last Updated: 2026-12-13
+# Last Updated: 2026-12-21
 # Description: The design of the core's hooks and checks: the programmatic
 #              enforcement of rules that prose cannot guarantee, and each
 #              hook's behaviour.
@@ -273,19 +273,64 @@ A stale prefix is sent back once: the reason goes to stderr and the hook exits 2
 eight entries (`needs you`, `holding pending desk`, `pending push`, `pending <name>`,
 `complete`, `overnight <x>`, `parked until <x>`, `working`). An entry is `prefix` and `rule`, or
 `label`, `pattern` (a regular expression matched against the whole prefix, case-insensitively)
-and `rule`; the first entry that matches wins.
+and `rule`; the first entry that matches wins. An entry may also carry an optional `activity`,
+`waiting` or `over`, which the `activity` hook below reads and this hook ignores. The core's
+default marks `pending push`, `pending workers`, `pending ci` and `pending task` as `waiting`,
+and `complete` and `parked until <x>` as `over`; an entry without it is idle between turns.
 
 **A profile overrides it with the `title_prefixes` key** in its profile file, a list of entries
 in that same shape. When the key is present it replaces the default whole, and sync renders it
 as the target's `prefixes.yaml`; when it is absent the core's default renders. Sync refuses a
 profile file whose list is empty or whose entry is not exactly `prefix` and `rule` or `label`,
-`pattern` and `rule`, whose rule is none of the three, or whose pattern is not a regular
-expression, naming the entry. There is no file-level override: a profile seed whose name
+`pattern` and `rule` (and, optionally, `activity`), whose rule is none of the three, whose
+`activity` is neither `waiting` nor `over`, or whose pattern is not a regular expression,
+naming the entry. There is no file-level override: a profile seed whose name
 matches a core hook is refused.
 
 **It never blocks on its own failure.** An unreadable payload or transcript, a missing or
 unusable `prefixes.yaml`, or `AI_TOOLBOX_HOOKS=off` exits 0; the first three print why the
 title was not graded. Cursor is not covered.
+
+The title reading (`latest_title`, `load_entries`, `match`) lives in `hooks/lib/titles.py`,
+shared with the `activity` hook.
+
+### `activity` - agent hook on five events, Claude Code only
+
+**Needs Claude Code 2.1.335 or later for `Interrupt`.** An older one started in a terminal warns
+about the unknown event and keeps every other hook.
+
+An `observer` with `tools: [claude]` that tells an activity service when a workstream's turn
+starts, finishes, is cut off, or when its session ends. It is set up only where both
+`AGENT_ACTIVITY_URL` and `AGENT_ACTIVITY_TOKEN` are set; with neither it is silent and sends
+nothing. The service is a profile's, and the contract is that of `.github/scripts/activity.py`
+(see the root `README.md`), which the hook runs for each send, found by walking up from the
+hook's folder as `response-check` finds its checker, so the address, the token and the 3 second
+limit are in one file. The hook passes the payload's `session_id` as `--session`.
+
+It takes the workstream's name from the session's title (read as `title-prefix` reads it): the
+part after the first ` - `, so a title with a second ` - ` keeps everything after the first. A
+title with no ` - `, with nothing after it, or with no title yet, is not a workstream, and so is
+one whose first part matches no entry of `prefixes.yaml`. For those the hook does nothing.
+
+| Claude Code event | Neutral event | The hook sends |
+|---|---|---|
+| `UserPromptSubmit` | `turn.start` | `turn-start` |
+| `Stop` | `turn.end` | `turn-end`, `then` from the prefix's `activity`: `waiting` or `over`, else `idle` |
+| `Interrupt`, `StopFailure` | `turn.interrupted`, `turn.failed` | `turn-end`, `then` `idle` |
+| `SessionEnd` | `session.end` | `turn-end`, `then` `over` |
+
+A turn the response check sends back finishes twice, and the service's second `turn-end`
+replaces the first. When the service answers 404 to a `turn-start`, the command exits 3 and the
+hook prints one line of `additionalContext` that tells the session to say what it is working on,
+with the command.
+
+**It never gets in the way.** It exits 0 always: with the service down, slow (the command gives
+up after 3 seconds), refusing or answering something other than JSON, with an unreadable payload
+or transcript, a missing vocabulary or command, or `AI_TOOLBOX_HOOKS=off`. Each failure past
+"not set up" prints one line to stderr. It sends a name, the session id, an action and `then`,
+and never any of the conversation, and neither the address nor the token is ever printed. Its
+`hook.yaml` sets `timeout:`, because `SessionEnd` otherwise allows 1.5 seconds. Cursor is not
+covered.
 
 ### `no-shell-file-edits` - Cursor hook, not shipped
 
@@ -440,7 +485,7 @@ When `hooks: true` and `claude` is among the profile's tools, `sync.py` renders 
 - **The command** is `python "${CLAUDE_PROJECT_DIR}/.claude/hooks/<name>/<script>" <args> --tool claude`. The double quotes let the shell expand the variable. Hooks run under bash, so arguments are quoted for it.
 - **The interpreter rule.** `{python}` renders as bare `python`, resolved from `PATH` on each machine, because a committed file cannot name one machine's interpreter. The Cursor adapter's refusal of a bare interpreter is unchanged. A Linux machine that ships only `python3` (Debian, for one) needs a `python` on `PATH`, for example from the `python-is-python3` package. Without it no hook can launch, and every permission hook blocks its tool.
 - **The launch probe.** Before `--write` writes a `.claude/settings.json` that has hook entries, it runs `python -c pass` the way Claude Code launches a hook: through `bash -c` on Windows (refusing, with the reason, when `bash` is not on `PATH`), through `sh -c` elsewhere, with a timeout. On a failure it refuses, writes nothing, and names the command, the shell, the exit code and the output. `--check` runs no probe.
-- **Events** map as `session.start` to `SessionStart`, `shell.before` to `PreToolUse` on `Bash|PowerShell`, `file.write.before` to `PreToolUse` on `Write|Edit`, `file.write.after` to `PostToolUse` on `Write|Edit`, and `turn.end` to `Stop`. There is no `reply.after`, so a hook on it must leave `claude` out with `tools:`.
+- **Events** map as `session.start` to `SessionStart`, `shell.before` to `PreToolUse` on `Bash|PowerShell`, `file.write.before` to `PreToolUse` on `Write|Edit`, `file.write.after` to `PostToolUse` on `Write|Edit`, `turn.end` to `Stop`, `turn.start` to `UserPromptSubmit`, `turn.interrupted` to `Interrupt` (Claude Code 2.1.335 or later), `turn.failed` to `StopFailure` and `session.end` to `SessionEnd`. There is no `reply.after`, so a hook on it must leave `claude` out with `tools:`; and the last four events exist for Claude Code only, so a hook on one must say `tools: [claude]`.
 - **Fail mode.** A `permission` hook gets `"onFailure": "block"`, so a hook that cannot run blocks the action; an `observer` gets none. Entries with the same event and matcher share one matcher group, in hook-name order.
 
 ## Tool-neutral schema
@@ -477,6 +522,14 @@ tools: [cursor, copilot]   # optional; default is every adapter
 | `file.write.after` | `afterFileEdit` | `postToolUse` |
 | `reply.after` | `afterAgentResponse` | none documented |
 | `turn.end` | `stop` | `agentStop` |
+| `turn.start` | none | none |
+| `turn.interrupted` | none | none |
+| `turn.failed` | none | none |
+| `session.end` | none | none |
+
+  `event:` may name one event, or a list of them (`event: [turn.start, turn.end]`): the hook
+  is registered under each, and each is checked for each tool as below. A list may not be
+  empty or repeat an event. Claude Code's names for the last four are in "Claude Code adapter".
 
   A hook whose event a targeted tool lacks is refused at render, unless its `tools:`
   leaves that tool out. A silent skip would render as guarded with nothing guarding.

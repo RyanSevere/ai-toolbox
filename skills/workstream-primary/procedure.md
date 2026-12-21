@@ -140,6 +140,19 @@ Rules:
 - Claude Code only: set the title with `set_session_title`. Elsewhere: the prefix
   opens the reply's header line, since there is no title to set.
 
+**Say what the workstream works on.** Only where `AGENT_ACTIVITY_URL` and
+`AGENT_ACTIVITY_TOKEN` are set; where they are not, skip this.
+
+- When work starts, and when it moves to another part of a product, run
+  `python .github/scripts/activity.py set --workstream "<session name>" --product <key>
+  --component <id>`, adding `--capability "<name>"` when one fits, or `--other` when no map
+  covers the work. The session name is exactly the title's, after the prefix and ` - `.
+- `activity.py list` prints the products, and `list --product <key>` one product's
+  components and capabilities: pick names from it. A refused name prints the nearest
+  matches and exits 1; send one of those.
+- When the activity hook's line says the workstream is not known, run `set` as it says.
+- Leaving the main work for a tangent, and returning, are in the tangents rule.
+
 **Re-post on `needs you`.** When a session switches to `needs you` it collects every
 unanswered item and reposts them in the most recent response as fresh items.
 

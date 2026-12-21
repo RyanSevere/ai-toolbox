@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/.claude/hooks/response-check/hook.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-18
+# Last Updated: 2026-12-21
 # Description: Claude Code Stop hook. Hands the hook payload to the rendered
 #              response checker, check_response.py --stop, found from the
 #              project root, so a reply that fails the response shape is sent
@@ -53,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import hookio  # noqa: E402  - the shared runtime library, rendered beside this hook's folder
+from rendered import find_rendered  # noqa: E402  - the same folder
 
 # Where sync renders the response checker in every repository.
 CHECKER = Path(".github") / "scripts" / "responses" / "check_response.py"
@@ -65,12 +66,7 @@ SEND_BACK = 2
 
 def find_checker(start: Path | None = None) -> Path | None:
     """The rendered checker, from the nearest ancestor of this file that holds it."""
-    here = (start or Path(__file__)).resolve().parent
-    for directory in (here, *here.parents):
-        candidate = directory / CHECKER
-        if candidate.is_file():
-            return candidate
-    return None
+    return find_rendered(CHECKER, start or Path(__file__))
 
 
 def main() -> int:

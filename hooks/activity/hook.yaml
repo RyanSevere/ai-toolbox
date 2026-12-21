@@ -1,0 +1,52 @@
+################################################################################
+# File: hook.yaml
+# Path: {PROJECT_ROOT}/hooks/activity/hook.yaml
+# Created by: Ryan Severe
+# Created: 2026-12-21
+# Last Updated: 2026-12-21
+# Description: Source for the activity agent hook: Claude Code's UserPromptSubmit,
+#              Stop, Interrupt, StopFailure and SessionEnd hooks, which tell the
+#              activity service when a workstream's turn starts, finishes, is cut
+#              off or ends. Claude Code only.
+################################################################################
+# ===========================================================================
+#
+#
+#            "~,
+#                *m,
+#                   *9m;
+#                       *%pg
+#                          "YRWu
+#                              *9$&w
+#                                  *R$&w
+#   ;j]@@W;                   *w,      79&&w;
+#   :|*%MT"                     7&&w,      ?78BWw
+# . ,|*       -p     ~            *R$$$gw,     '*MU@m,
+#            =W/?*%NMWgw             *T&$F ,@w;     "*4[%m,
+#              7R$$$$$$$$g          yg$$Gg$@@Hh!j ,w     "*w|j=,
+#       ..     ]K@ww[T$Fff            >*MB&&@@Hh ]hk{!!~^     "*v'
+#          '|;, *M@@&&$P                 $$&@HHH\  ` ;w,,   ,~""
+#            "|jj]]%@F"                  ]$@@H, ;*M%P)a$$C  c
+#           . :|j[M"                     ]@@HHr TfR4&$NE*,/~<'
+#             `!||j]@@@A`                ]@@Hh~ *TT"" "* ^ r  '~
+#                *ojKM"                  l@Hh~  "*|"'   /        `
+#                                        @HHkC ,;!"
+#                                       ]HHhr/|!"'
+#                                       #Hhr!||"
+#                             ,@r       hkr!||'
+#                                      [k{|!"
+#                                     (r!!"        r
+#                                     !!"        r
+#                                      ";      /
+#                                             '
+#                                            '
+# ===========================================================================
+
+# One hook for five events: it tells them apart by the payload's hook_event_name. An observer:
+# it gives up after a few seconds and never blocks. timeout: is set because SessionEnd otherwise
+# allows 1.5 seconds. Silent where AGENT_ACTIVITY_URL and AGENT_ACTIVITY_TOKEN are not set.
+event: [turn.start, turn.end, turn.interrupted, turn.failed, session.end]
+kind: observer
+tools: [claude]
+run: ["{python}", "{hooks}/activity/hook.py"]
+timeout: 10
