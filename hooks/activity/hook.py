@@ -78,12 +78,10 @@ EVENTS = (TURN_START, TURN_END, *CUT_OFF, SESSION_END)
 
 def find_command(start: Path | None = None) -> Path | None:
     """The rendered command, from the nearest ancestor of this file that holds it."""
-    here = (start or Path(__file__)).resolve().parent
-    for directory in (here, *here.parents):
-        candidate = directory / COMMAND
-        if candidate.is_file():
-            return candidate
-    return None
+    sys.path.insert(0, str(LIB))
+    from rendered import find_rendered  # the shared runtime library, rendered beside this folder
+
+    return find_rendered(COMMAND, start or Path(__file__))
 
 
 def actions(event: str, entry: dict) -> list[str]:
