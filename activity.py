@@ -147,7 +147,7 @@ def opener_for(url: str) -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(*handlers)
 
 
-def call(secrets: Secrets, method: str, url: str, token: str, body: dict | None
+def call(method: str, url: str, token: str, body: dict | None
          ) -> tuple[int, object]:
     """One request. The status and the decoded JSON of the answer. Stop(1) when the service
     cannot be reached, does not answer in time, or answers with something other than JSON."""
@@ -197,7 +197,7 @@ def run_list(args: argparse.Namespace) -> int:
     url, token = settings()
     secrets = Secrets(url, token)
     url = check_address(url)
-    status, answer = call(secrets, "GET", url.rstrip("/") + "/map", token, None)
+    status, answer = call("GET", url.rstrip("/") + "/map", token, None)
     if status != 200:
         return refusal(secrets, status, answer)
     products = answer.get("products") if isinstance(answer, dict) else None
@@ -245,7 +245,7 @@ def run_post(args: argparse.Namespace) -> int:
     url, token = settings()
     secrets = Secrets(url, token)
     url = check_address(url)
-    status, answer = call(secrets, "POST", url, token, payload(args))
+    status, answer = call("POST", url, token, payload(args))
     if status == 404 and args.action == "turn-start":
         refusal(secrets, status, answer)
         return EXIT_NOT_KNOWN
@@ -300,6 +300,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # a name the code page cannot hold is shown as ?
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     if args.action != "list" and not args.workstream.strip():
         parser.error("--workstream must not be empty")
     if args.action in ("set", "tangent"):

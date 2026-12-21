@@ -889,7 +889,8 @@ def on_windows_mount(path: str, platform: str | None = None) -> bool:
 
 
 def hook_spec(spec, where: str) -> dict:
-    """A hook.yaml checked against the tool-neutral schema, with tools: defaulted."""
+    """A hook.yaml checked against the tool-neutral schema, with tools: defaulted and the events
+    it listens for as a list."""
     if not isinstance(spec, dict):
         raise SyncError(f"{where} must be a mapping")
     unknown = sorted(set(spec) - HOOK_KEYS)
@@ -926,7 +927,7 @@ def hook_spec(spec, where: str) -> dict:
         if lacking:
             raise SyncError(f"{where}: {lacking} have no {event} event, so the hook would "
                             "render as guarded with nothing guarding. Leave them out with tools:")
-    return {**spec, "tools": tools}
+    return {**spec, "tools": tools, "events": events}
 
 
 def hook_events(spec: dict, where: str) -> list[str]:
@@ -1019,7 +1020,7 @@ def render_cursor_hooks(sha: str, owner: str | None, profile_dir: Path,
         # The tool is named explicitly, so hooks/lib/hookio.py reads Cursor's payload and writes
         # Cursor's verdict by this entry rather than by its no-argument default.
         run = [*run, "--tool", "cursor"]
-        for event in hook_events(spec, where):
+        for event in spec["events"]:
             native, matcher = HOOK_EVENTS["cursor"][event]
             entry = {"command": hook_command(run, where, sys.executable, os.name == "nt")}
             if matcher:
@@ -1078,7 +1079,7 @@ def render_claude_settings(sha: str, owner: str | None, profile_dir: Path,
         hook_dirs, found = hook_sources(profile_dir, "claude")
         for hook_dir, source, where, spec in found:
             run = claude_hook_command(spec["run"], where, owner)
-            for event in hook_events(spec, where):
+            for event in spec["events"]:
                 native, matcher = HOOK_EVENTS["claude"][event]
                 handler = {"type": "command", "command": f"{run} --tool claude"}
                 if "timeout" in spec:

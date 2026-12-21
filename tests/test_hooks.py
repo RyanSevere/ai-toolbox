@@ -2151,5 +2151,44 @@ class SharedTitles(unittest.TestCase):
                                  "complete": "over", "parked until <x>": "over"})
 
 
+class FindRendered(unittest.TestCase):
+    """hooks/lib/rendered.find_rendered(relative, start): the nearest ancestor of start's folder
+    that holds the file."""
+
+    NAME = Path("tools") / "wanted.py"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.find = staticmethod(load("rendered", HOOKS / "lib" / "rendered.py").find_rendered)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.start = self.tmp / "a" / "b" / "hook.py"
+        self.start.parent.mkdir(parents=True)
+
+    def put(self, folder: Path) -> Path:
+        target = folder / self.NAME
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+        return target
+
+    def test_it_is_found_in_the_start_folder(self):
+        target = self.put(self.start.parent)
+        self.assertEqual(self.find(self.NAME, self.start), target)
+
+    def test_it_is_found_in_an_ancestor(self):
+        target = self.put(self.tmp)
+        self.assertEqual(self.find(self.NAME, self.start), target)
+
+    def test_the_nearest_one_wins(self):
+        self.put(self.tmp)
+        near = self.put(self.tmp / "a")
+        self.assertEqual(self.find(self.NAME, self.start), near)
+
+    def test_it_is_none_when_no_ancestor_holds_it(self):
+        self.assertIsNone(self.find(Path("no") / "such" / "file.py", self.start))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -307,6 +307,34 @@ class Sends(CommandCase):
         self.assertEqual(self.only_request()["body"]["action"], "clear")
 
 
+class UnencodableNames(CommandCase):
+    """Done when: a name the output's code page cannot hold is shown, not a traceback."""
+
+    def run_process(self, *argv: str) -> subprocess.CompletedProcess:
+        env = {**os.environ, URL_VAR: self.service.url, TOKEN_VAR: TOKEN,
+               "PYTHONIOENCODING": "cp1252"}
+        return subprocess.run([sys.executable, "-B", str(ROOT / "activity.py"), *argv],
+                              env=env, capture_output=True, timeout=20)
+
+    def test_list_with_an_arrow_in_a_name_exits_0_with_no_traceback(self):
+        self.service.respond = lambda request: (200, {"products": [
+            {"key": "alpha", "name": "Alpha \u2192 Suite", "components": [],
+             "capabilities": []}]})
+        ran = self.run_process("list")
+        self.assertEqual((ran.returncode, ran.stderr), (0, b""))
+        self.assertIn(b"alpha", ran.stdout)
+
+    def test_a_refusal_naming_an_arrow_exits_1_with_no_traceback(self):
+        self.service.respond = lambda request: (422, {
+            "error": "unknown component", "field": "component",
+            "nearest": [{"value": "c2", "name": "Render \u2192 Pages"}]})
+        ran = self.run_process("set", "--workstream", "w", "--product", "alpha",
+                               "--component", "cc")
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertNotIn(b"Traceback", ran.stderr)
+        self.assertIn(b"c2", ran.stderr)
+
+
 class Refusals(CommandCase):
     """Done when: a refused name prints the matches and exits 1."""
 
@@ -891,6 +919,48 @@ class HookTurnStartNotKnown(HookCase):
     def test_a_turn_start_that_is_known_prints_nothing(self):
         self.service.respond = lambda r: (200, {"ok": True})
         self.assertEqual(self.fire("UserPromptSubmit"), (0, "", ""))
+
+
+class HookDecision(unittest.TestCase):
+    """The decision and the action, called in this process: which prefix entry a title has."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        sys.path.insert(0, str(HOOKS / "lib"))
+        spec = importlib.util.spec_from_file_location("activity_hook", HOOKS / "activity" / "hook.py")
+        cls.hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.hook)
+        import titles
+        cls.entries = titles.load_entries(HOOKS / "title-prefix" / "prefixes.yaml")
+
+    def test_a_title_with_a_prefix_and_a_name_gives_the_name_and_its_entry(self):
+        name, entry = self.hook.workstream("pending push - alpha", self.entries)
+        self.assertEqual((name, entry["activity"]), ("alpha", "waiting"))
+
+    def test_a_second_separator_stays_in_the_name(self):
+        self.assertEqual(self.hook.workstream("working - a - b", self.entries)[0], "a - b")
+
+    def test_a_title_that_is_not_a_workstream_gives_none(self):
+        for title in (None, "working", "working - ", "working -", " - alpha", "unlisted - alpha"):
+            with self.subTest(title=title):
+                self.assertIsNone(self.hook.workstream(title, self.entries))
+
+    def test_the_prefix_and_name_are_read_without_the_entries(self):
+        self.assertEqual(self.hook.title_parts("working - alpha"), ("working", "alpha"))
+        for title in (None, "working", "working - "):
+            with self.subTest(title=title):
+                self.assertIsNone(self.hook.title_parts(title))
+
+    def test_actions_for_each_event(self):
+        entry = {"activity": "waiting"}
+        hook = self.hook
+        self.assertEqual(hook.actions("UserPromptSubmit", entry), ["turn-start"])
+        self.assertEqual(hook.actions("Stop", entry), ["turn-end", "--then", "waiting"])
+        self.assertEqual(hook.actions("Stop", {}), ["turn-end", "--then", "idle"])
+        for event in ("Interrupt", "StopFailure"):
+            self.assertEqual(hook.actions(event, entry), ["turn-end", "--then", "idle"])
+        self.assertEqual(hook.actions("SessionEnd", entry), ["turn-end", "--then", "over"])
 
 
 if __name__ == "__main__":
