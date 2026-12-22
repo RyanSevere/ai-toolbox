@@ -4,12 +4,14 @@
 # Path: {PROJECT_ROOT}/githooks/gates/typecheck.sh
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-11-16
+# Last Updated: 2026-12-22
 # Description: Refuses TypeScript no tsconfig covers, then type-checks each
 #              project against its own config. Ported from
 #              workflows/typecheck.yml. Assumes dependencies are already
 #              installed - if they are not, that is reported as a distinct
-#              failure rather than blamed on the types.
+#              failure rather than blamed on the types. The skip for rendered
+#              output judges a feature branch from where it left the deploy
+#              branch.
 ################################################################################
 # ===========================================================================
 #
@@ -49,8 +51,20 @@ set -u
 
 # shellcheck source=/dev/null
 . "$(dirname "$0")/../lib/rendered_only.sh"
-if rendered_only "${1:-}" "${2:-}"; then
-  echo "skipped: every file in ${2}..${1} is rendered output, which no tsconfig here covers"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/gate_config.sh"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/commit_range.sh"
+# The skip judges what the branch added. A new branch has no range, so it never skips.
+skip_from="${2:-}"
+range_base="" range_line=""  # set by existing_branch_base
+if [ -n "${1:-}" ] && ! is_new_branch "$skip_from"; then
+  existing_branch_base "$1" "$skip_from" "${3:-origin}"
+  skip_from="$range_base"
+  echo "$range_line"
+fi
+if rendered_only "${1:-}" "$skip_from"; then
+  echo "skipped: every file in ${skip_from}..${1} is rendered output, which no tsconfig here covers"
   exit 0
 fi
 

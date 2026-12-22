@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/actions/report-gate/gate_report.py
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-12-18
+# Last Updated: 2026-12-22
 # Description: Validates a pre-push gate report against the commit that was
 #              actually pushed. This is the checking half of the gate report
 #              and knows nothing about where the report came from - fetching it
@@ -14,7 +14,8 @@
 #              exemption for it, as a report-skip= line in gate-config, on a ref
 #              that fully matches the line's pattern. A merge commit with no
 #              report, given re-run verdicts, is also refused unless they show a
-#              passing tests run on its own tree.
+#              passing tests run on its own tree. History is accepted without a
+#              report only where the branch held it and the deploy branch does.
 ################################################################################
 # ===========================================================================
 #
@@ -304,9 +305,11 @@ def merge_cover(
 ) -> tuple[bool, str]:
     """Decide whether a commit is covered, from injected lookups.
 
-    A commit the branch already held before this push is covered outright, whatever its
-    report: that history was judged when it landed, and walking it again is what ran the
-    chain of web-UI merges into the depth cap. A commit with its own report is judged by
+    A commit `accepted` answers True for is covered outright, whatever its report. The
+    caller accepts what the branch held before this push and is also on the deploy branch:
+    that history was judged when it landed, and walking it again is what ran the chain of
+    web-UI merges into the depth cap. A commit only the branch holds may be one whose gates
+    failed, so it is judged by its own report. A commit with its own report is judged by
     that report alone. One without passes only if it has exactly two parents, each
     covered (by a passing report or, recursively, by this same rule), and its tree equals
     the clean merge of those parents. No exemption applies here: a report is judged with
@@ -435,6 +438,34 @@ def git_is_accepted(before: str, cwd: Path | None = None):
     return accepted
 
 
+DEPLOY_CHECK_REF = "refs/gate-report-check-deploy"
+
+
+def accepted_history(before: str, deploy: str, cwd: Path | None = None):
+    """The accepted lookup for a merge: commits the branch held at `before` that are also on
+    the deploy branch. It fetches the deploy branch whole, because the fetches before it cut
+    the history and an ancestor behind the cut would read as not on the deploy branch. Any
+    failed lookup accepts no history and says why.
+    """
+    nothing = git_is_accepted("")
+    shallow = _git(["rev-parse", "--is-shallow-repository"], cwd)
+    if shallow.returncode != 0 or shallow.stdout.strip() not in ("true", "false"):
+        print(f"Merge cover: could not tell whether the checkout is shallow, so no history "
+              f"of the deploy branch {deploy} is accepted: {shallow.stderr.strip()}",
+              file=sys.stderr)
+        return nothing
+    depth = ["--unshallow"] if shallow.stdout.strip() == "true" else []
+    fetched = _git(["fetch", "--quiet", *depth, "origin",
+                    f"+refs/heads/{deploy}:{DEPLOY_CHECK_REF}"], cwd)
+    if fetched.returncode != 0:
+        print(f"Merge cover: could not fetch the deploy branch {deploy}, so no history is "
+              f"accepted: {fetched.stderr.strip()}", file=sys.stderr)
+        return nothing
+    held = git_is_accepted(before, cwd)
+    deployed = git_is_accepted(DEPLOY_CHECK_REF, cwd)
+    return lambda commit: held(commit) and deployed(commit)
+
+
 def git_report_for(sha: str, cwd: Path | None = None) -> dict | None:
     """The report published for a commit: None if there is none, {} if it is unreadable.
 
@@ -457,9 +488,13 @@ def git_report_for(sha: str, cwd: Path | None = None) -> dict | None:
         return {}
 
 
-def run_merge_cover(sha: str, gates: Path, before: str = "", rerun: Path | None = None) -> int:
+def run_merge_cover(sha: str, gates: Path, before: str = "", rerun: Path | None = None,
+                    gate_config: Path = Path(DEFAULT_GATE_CONFIG_FILE)) -> int:
+    # An empty or all-zero `before` accepts no history, so gate-config is not read for it.
+    held = bool(before) and set(before) != {"0"}
     try:
         required = load_required_gates(gates)
+        deploy = load_gate_config(gate_config)[1] if held else ""
     except ReportError as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1
@@ -471,12 +506,15 @@ def run_merge_cover(sha: str, gates: Path, before: str = "", rerun: Path | None 
         return 1
 
     accepted = git_is_accepted("")
-    if before and set(before) != {"0"}:
+    if held:
         prior = _git(["fetch", "--quiet", f"--depth={MERGE_COVER_DEPTH_CAP + 2}", "origin", before])
-        if prior.returncode == 0:
-            accepted = git_is_accepted(before)
-        else:
+        if prior.returncode != 0:
             print(f"Merge cover: could not fetch {before}: {prior.stderr.strip()}", file=sys.stderr)
+        elif not deploy:
+            print(f"Merge cover: gate-config {gate_config} names no deploy-branch, so no history "
+                  "is accepted", file=sys.stderr)
+        else:
+            accepted = accepted_history(before, deploy)
 
     covered, why = merge_cover(
         sha, required, git_parents, git_report_for, git_clean_merge_tree, git_tree_of, accepted
@@ -518,7 +556,8 @@ def main() -> int:
     parser.add_argument(
         "--before",
         default="",
-        help="the branch tip before this push; history it contains counts as covered",
+        help="the branch tip before this push; history it contains that is also on the deploy "
+             "branch counts as covered",
     )
     parser.add_argument(
         "--ref",
@@ -535,7 +574,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.merge_cover:
-        return run_merge_cover(args.sha, args.gates, args.before, args.rerun)
+        return run_merge_cover(args.sha, args.gates, args.before, args.rerun, args.gate_config)
     if args.report is None:
         parser.error("--report is required unless --merge-cover is given")
 

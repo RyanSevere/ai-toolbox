@@ -4,13 +4,14 @@
 # Path: {PROJECT_ROOT}/githooks/gates/no-change-docs.sh
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-11-16
+# Last Updated: 2026-12-22
 # Description: Refuses markdown added outside the places documents live. Ported
-#              from workflows/no-change-docs.yml. The only gate that compares a
-#              range rather than a tree, which is why the hook passes it the
-#              pushed sha and the sha already on the remote. A repo may declare
-#              extra homes in doc-paths in its gate-config config-dir, one
-#              directory per line.
+#              from workflows/no-change-docs.yml. It compares a range rather
+#              than a tree, which is why the hook passes it the pushed sha and
+#              the sha already on the remote; a feature branch is compared from
+#              where it left the deploy branch. A repo may declare extra homes
+#              in doc-paths in its gate-config config-dir, one directory per
+#              line.
 ################################################################################
 # ===========================================================================
 #
@@ -63,8 +64,19 @@ if [ -z "$local_sha" ] || [ -z "$remote_sha" ]; then
   exit 0
 fi
 
-echo "Comparing $remote_sha..$local_sha"
-added="$(git diff --name-only --diff-filter=A "$remote_sha..$local_sha" -- '*.md' || true)"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/gate_config.sh"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/commit_range.sh"
+range_base="" range_line=""  # set by existing_branch_base
+existing_branch_base "$local_sha" "$remote_sha" "${3:-origin}"
+echo "$range_line"
+base="$range_base"
+[ -n "$base" ] || base="$(git hash-object -t tree /dev/null)"
+
+echo "Comparing $base..$local_sha"
+# Two arguments, not A..B: a base that is the empty tree is not a commit.
+added="$(git diff --name-only --diff-filter=A "$base" "$local_sha" -- '*.md' || true)"
 
 if [ -z "$added" ]; then
   echo "No markdown added."
@@ -73,8 +85,6 @@ fi
 
 # Repo-specific homes, hand-owned like test-roots: one directory per line, '#'
 # starts a comment, a trailing '/' is optional. Kept in the profile's config-dir.
-# shellcheck source=/dev/null
-. "$(dirname "$0")/../lib/gate_config.sh"
 # shellcheck source=/dev/null
 . "$(dirname "$0")/../lib/stamp.sh"
 if ! config_dir="$(gate_config config-dir)"; then

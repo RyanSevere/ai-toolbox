@@ -4,11 +4,12 @@
 # Path: {PROJECT_ROOT}/githooks/lib/commit_range.sh
 # Created by: Ryan Severe
 # Created: 2026-10-15
-# Last Updated: 2026-11-06
+# Last Updated: 2026-12-22
 # Description: Sourced by gates that check the commits a push adds. commit_list
 #              LOCAL REMOTE [REMOTE_NAME] prints "<short sha> <author> <committer>" for each
 #              of them, and fails when git cannot list them. Shared by the
 #              identity gate and the author-domains one-way gate.
+#              existing_branch_base picks where a range gate starts on an existing branch.
 ################################################################################
 # ===========================================================================
 #
@@ -53,6 +54,38 @@ is_new_branch() {
     "" | *[!0]*) [ -z "${1:-}" ] ;;
     *) return 0 ;;
   esac
+}
+
+# Where an existing branch's range starts, given as LOCAL REMOTE [REMOTE_NAME]. Call it only
+# when is_new_branch is false, and not in a command substitution: it sets range_base, the
+# commit to start from or empty for "check everything", and range_line, saying why. A
+# feature branch's failing gate still pushes, so starting at REMOTE would lose that failure:
+# the start is the merge-base with the deploy branch. With no PUSH_REMOTE_REF, as in the CI
+# re-run, a merge-base that is LOCAL itself would check nothing, so REMOTE is used. The
+# caller sources gate_config.sh for deploy-branch.
+# shellcheck disable=SC2034  # range_base and range_line are the caller's to read
+existing_branch_base() {
+  eb_name="${3:-origin}"
+  eb_ref="${PUSH_REMOTE_REF:-}"
+  eb_deploy="$(gate_config deploy-branch 2>/dev/null)" || eb_deploy=""
+  eb_base=""
+  if [ -n "$eb_deploy" ]; then
+    eb_base="$(git merge-base "$1" "refs/remotes/$eb_name/$eb_deploy" 2>/dev/null)" || eb_base=""
+  fi
+  if [ -n "$eb_ref" ] && [ -n "$eb_deploy" ] && [ "$eb_ref" = "refs/heads/$eb_deploy" ]; then
+    range_base="$2"
+    range_line="range: as pushed (deploy branch)"
+  elif [ -n "$eb_base" ] && { [ -n "$eb_ref" ] \
+      || [ "$eb_base" != "$(git rev-parse --verify --quiet "$1^{commit}")" ]; }; then
+    range_base="$eb_base"
+    range_line="range: merge-base with $eb_name/$eb_deploy (existing branch)"
+  elif [ -n "$eb_ref" ]; then
+    range_base=""
+    range_line="range: none (existing branch, no merge base with $eb_name/${eb_deploy:-<deploy-branch>})"
+  else
+    range_base="$2"
+    range_line="range: as pushed (no pushed ref given)"
+  fi
 }
 
 # Ranged against the deploy branch as fetched from the remote pushed to ($3, default

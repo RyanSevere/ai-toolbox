@@ -4,14 +4,15 @@
 # Path: {PROJECT_ROOT}/githooks/gates/secret-scan.sh
 # Created by: Ryan Severe
 # Created: 2026-09-26
-# Last Updated: 2026-11-16
+# Last Updated: 2026-12-22
 # Description: Refuses a push whose added lines carry a credential shape: a
 #              private key header, a bare 32-hex token, or an env-style
 #              NAME=value where NAME ends in KEY, TOKEN, SECRET or PASSWORD and
 #              the value is long and not a placeholder. Heuristic by design -
 #              a line can opt out with 'secret-scan: allow'. The
 #              shapes are in .githooks/lib/secret_shapes.py, shared
-#              with the write-observer hook.
+#              with the write-observer hook. A feature branch is scanned from
+#              where it left the deploy branch, not from its previous push.
 ################################################################################
 # ===========================================================================
 #
@@ -53,17 +54,16 @@ local_sha="${1:-HEAD}"
 remote_sha="${2:-}"
 allow="secret-scan: allow"
 
-# No base means a new branch. Its new lines are the ones since it left the deploy
-# branch, so it is scanned from the merge base. Anything unknown scans every line:
-# an unknown is never a narrower scan.
-case "$remote_sha" in
-  ""|*[!0]*) base="$remote_sha" ;;
-  *) base="" ;;
-esac
-if [ -z "$base" ]; then
-  remote="${3:-origin}"
-  # shellcheck source=/dev/null
-  . "$(dirname "$0")/../lib/gate_config.sh"
+# The new lines are the ones since the branch left the deploy branch, so both a new and
+# an existing branch are scanned from the merge base (commit_range.sh has the existing
+# branch's cases). Anything unknown scans every line: an unknown is never a narrower scan.
+remote="${3:-origin}"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/gate_config.sh"
+# shellcheck source=/dev/null
+. "$(dirname "$0")/../lib/commit_range.sh"
+range_base="" range_line=""  # set by existing_branch_base
+if is_new_branch "$remote_sha"; then
   if deploy_branch="$(gate_config deploy-branch)" \
       && base="$(git merge-base "$local_sha" "refs/remotes/$remote/$deploy_branch" 2>/dev/null)" \
       && [ -n "$base" ]; then
@@ -72,6 +72,10 @@ if [ -z "$base" ]; then
     base=""
     echo "scanning the whole history (new branch, no merge base)"
   fi
+else
+  existing_branch_base "$local_sha" "$remote_sha" "$remote"
+  base="$range_base"
+  echo "$range_line"
 fi
 if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
   base="$(git hash-object -t tree /dev/null)"
