@@ -423,13 +423,18 @@ def git_clean_merge_tree(first: str, second: str, cwd: Path | None = None) -> st
     return lines[0].strip() if lines else None
 
 
+def held_history(before: str) -> bool:
+    """False for a new branch (empty or all-zero `before`), which held nothing."""
+    return bool(before) and set(before) != {"0"}
+
+
 def git_is_accepted(before: str, cwd: Path | None = None):
     """A lookup for commits the branch already held at `before`, its tip before this push.
 
     Nothing is accepted for a new branch (empty or all-zero `before`). Any git outcome
     other than a clean ancestor answer is False, so an error never widens what passes.
     """
-    if not before or set(before) == {"0"}:
+    if not held_history(before):
         return lambda commit: False
 
     def accepted(commit: str) -> bool:
@@ -448,6 +453,12 @@ def accepted_history(before: str, deploy: str, cwd: Path | None = None):
     failed lookup accepts no history and says why.
     """
     nothing = git_is_accepted("")
+    # The name goes into a refspec: the rule lint_baseline.py applies to the same value.
+    if (not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", deploy) or ".." in deploy
+            or deploy.startswith("-")):
+        print(f"Merge cover: deploy-branch {deploy!r} is not a usable branch name, so no history "
+              "is accepted", file=sys.stderr)
+        return nothing
     shallow = _git(["rev-parse", "--is-shallow-repository"], cwd)
     if shallow.returncode != 0 or shallow.stdout.strip() not in ("true", "false"):
         print(f"Merge cover: could not tell whether the checkout is shallow, so no history "
@@ -491,7 +502,7 @@ def git_report_for(sha: str, cwd: Path | None = None) -> dict | None:
 def run_merge_cover(sha: str, gates: Path, before: str = "", rerun: Path | None = None,
                     gate_config: Path = Path(DEFAULT_GATE_CONFIG_FILE)) -> int:
     # An empty or all-zero `before` accepts no history, so gate-config is not read for it.
-    held = bool(before) and set(before) != {"0"}
+    held = held_history(before)
     try:
         required = load_required_gates(gates)
         deploy = load_gate_config(gate_config)[1] if held else ""

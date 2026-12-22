@@ -49,6 +49,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import shutil
@@ -56,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import yaml
@@ -990,6 +993,21 @@ class MergeCoverRun(unittest.TestCase):
         ran = self.no_report_on_main("config-dir=.gates\n")
         self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
         self.assertIn("no deploy-branch", ran.stderr)
+
+
+class AcceptedHistoryDeployName(unittest.TestCase):
+    """The deploy branch is put into a refspec, so it is validated before git sees it."""
+
+    def test_a_malformed_deploy_branch_accepts_no_history_and_fetches_nothing(self):
+        """Intent: a value that is not a branch name never reaches a fetch."""
+        for bad in ("", "-main", "a..b", "ma in", "main:refs/heads/x", "main*", "a" * 101):
+            with self.subTest(deploy=bad), \
+                    unittest.mock.patch.object(gr, "_git") as ran, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                accepted = gr.accepted_history(SHA, bad)
+                self.assertFalse(accepted(SHA))
+                ran.assert_not_called()
+                self.assertIn("not a usable branch name", err.getvalue())
 
 
 class RerunVerdicts(unittest.TestCase):
