@@ -2503,6 +2503,76 @@ class PrePushReport(PrePushCase):
         sha = self.commit()
         self.assertEqual(self.push(sha, "feature").returncode, 0)
 
+    def test_a_failing_secret_scan_refuses_a_feature_branch(self):
+        """Intent: a secret is published by the push itself, so a failing secret-scan
+        refuses every branch, and publishes no report for the push it was meant to stop."""
+        self.write(".githooks/gates/secret-scan.sh", "echo found a key\nexit 1\n")
+        self.enabled("secret-scan")
+        sha = self.commit()
+        result = self.push(sha, "feature")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("secret-scan failed, and a secret is published by the push itself",
+                      result.stderr)
+        self.assertEqual(self.reports(), [])
+
+    def test_a_failing_other_gate_with_a_passing_secret_scan_still_publishes(self):
+        """Characterisation: only secret-scan refuses off the deploy branch. A failing
+        lint-style gate still goes through with a failing report, as before."""
+        self.write(".githooks/gates/secret-scan.sh", "echo clean\n")
+        self.write(".githooks/gates/red.sh", "echo red\nexit 1\n")
+        self.enabled("red", "secret-scan")
+        sha = self.commit()
+        result = self.push(sha, "feature")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("publishing a failing report", result.stderr)
+        reports = self.reports()
+        self.assertEqual(len(reports), 1, reports)
+        self.assertEqual(reports[0]["gates"]["red"]["status"], "fail")
+        self.assertEqual(reports[0]["gates"]["secret-scan"]["status"], "pass")
+
+    def test_a_failing_secret_scan_refuses_the_deploy_branch_with_its_own_text(self):
+        """Intent: on the deploy branch the secret-scan text is printed, not the
+        deploy-branch one, and the push is still refused."""
+        self.write(".githooks/gates/secret-scan.sh", "echo found a key\nexit 1\n")
+        self.enabled("secret-scan")
+        sha = self.commit()
+        result = self.push(sha, "main")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("secret-scan failed, and a secret is published by the push itself",
+                      result.stderr)
+        self.assertNotIn("is the deploy branch", result.stderr)
+        self.assertEqual(self.reports(), [])
+
+    def test_an_unreadable_list_of_failed_gates_refuses_a_feature_branch(self):
+        """Intent: when run_gates failed and the file naming the failed gates cannot be
+        read, the hook cannot rule out a failing secret-scan, so it refuses on every branch.
+        The shim makes the second mktemp (the failed-names file) a directory."""
+        self.write(".githooks/gates/red.sh", "echo red\nexit 1\n")
+        self.enabled("red")
+        sha = self.commit()
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        shim = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, shim, ignore_errors=True)
+        real = Path(shutil.which("mktemp")).as_posix()
+        base_posix = base.as_posix()
+        (shim / "mktemp").write_text(
+            "#!/bin/sh\n"
+            "if [ \"$#\" -eq 0 ]; then\n"
+            f"  if [ -e \"{base_posix}/called\" ]; then\n"
+            f"    exec \"{real}\" -d \"{base_posix}/dir.XXXXXX\"\n"
+            "  fi\n"
+            f"  : > \"{base_posix}/called\"\n"
+            f"  exec \"{real}\" \"{base_posix}/file.XXXXXX\"\n"
+            "fi\n"
+            f"exec \"{real}\" \"$@\"\n",
+            encoding="utf-8", newline="\n")
+        (shim / "mktemp").chmod(0o755)
+        result = self.push_with_shim(sha, str(shim))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("could not tell which gate failed", result.stderr)
+        self.assertEqual(self.reports(), [])
+
     def test_no_gate_config_refuses_the_push(self):
         """Intent: fail closed when the rendered file is missing. Defaulting to
         main would make deleting the file a way to move the deploy branch."""

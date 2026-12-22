@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/README.md
 # Created by: Ryan Severe
 # Created: 2026-10-19
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-22
 # Description: The gate wireframe - what a gate is, how the pre-push hook runs
 #              it, and how a profile declares and enables one. Names no
 #              toolchain and no hosting service.
@@ -100,7 +100,9 @@ with some enabled it prints one line per gate it runs.
   Read a key with `gate_config <key>` from `lib/gate_config.sh`, which reads
   the file and never sources it. It fails when the key is absent, and a gate
   must then refuse rather than assume a default.
-- Keys: `deploy-branch`, the branch a failing gate blocks; `identity-email`;
+- Keys: `deploy-branch`, the branch where any failing gate blocks; a failing
+  `secret-scan` blocks every branch, because the push itself publishes the
+  secret (the list is `refuse_everywhere` in `pre-push.sh`, not a key); `identity-email`;
   `config-dir`; and `consent-check`, in the profile's repository only.
 - `report-skip=<regex> <gate>[,<gate>...]`, once per ref, rendered from the
   profile's `gate_report.skip_allowed` (a list of `{ref: <regex>, gates:

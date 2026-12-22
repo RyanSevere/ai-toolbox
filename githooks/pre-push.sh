@@ -4,13 +4,17 @@
 # Path: {PROJECT_ROOT}/githooks/pre-push.sh
 # Created by: Ryan Severe
 # Created: 2026-09-23
-# Last Updated: 2026-12-10
+# Last Updated: 2026-12-22
 # Description: Runs the gates named in the pushed commit's .githooks/gates/enabled
 #              before a push, and names every gate it skips. Where gate-config
 #              names a release-tag, first checks the rendered rules are the
-#              profile's newest release. A failing gate
-#              refuses the push here; a passing set is published as a report
-#              tag so CI can confirm the push was gated. In the profile repo it
+#              profile's newest release. Two rules decide a failing gate: on the
+#              deploy branch any failing gate refuses the push here, and on every
+#              branch a failing gate named in refuse_everywhere (secret-scan)
+#              does, because the push itself publishes it. Elsewhere a failing
+#              gate is published as a report and the push goes through. A passing
+#              set is published as a report tag so CI can confirm the push was
+#              gated. In the profile repo it
 #              first refuses a profile.lock that disagrees with features:.
 #              Transport and sequencing only - it owns no gate logic.
 ################################################################################
@@ -61,6 +65,9 @@ repo_root="$(git rev-parse --show-toplevel)"
 gates_dir="$repo_root/.githooks/gates"
 tag_root="gate-report"
 retain_days=7
+# Gates whose failure refuses the push on every branch, not only the deploy branch: a
+# failure here means the push itself publishes something that cannot be taken back.
+refuse_everywhere="secret-scan"
 
 if [ ! -d "$gates_dir" ]; then
   echo "pre-push: no $gates_dir, nothing to gate" >&2
@@ -304,6 +311,7 @@ run_gates() {
   local_sha="$1"
   remote_sha="$2"
   failed=0
+  failed_names=""
   first=1
   overhead=0
   gates_sum=0
@@ -326,6 +334,8 @@ run_gates() {
     fi
     if [ "$status" = "fail" ]; then
       failed=1
+      failed_names="$failed_names$name
+"
       echo "pre-push: $name FAILED" >&2
       printf '%s\n' "$detail" | sed 's/^/    /' >&2
     fi
@@ -345,6 +355,8 @@ $3
 EOF
   # This runs in a command substitution, so a variable cannot carry these out.
   printf '%s %s\n' "$overhead" "$gates_sum" > "$gate_times_file"
+  # The same goes for the names of the failed gates, for the check after this one.
+  printf '%s' "$failed_names" > "$gate_failed_file"
   return "$failed"
 }
 
@@ -395,7 +407,8 @@ publish_report() {
 }
 
 gate_times_file="$(mktemp)"
-trap 'rm -f "$gate_times_file"' EXIT
+gate_failed_file="$(mktemp)"
+trap 'rm -f "$gate_times_file" "$gate_failed_file"' EXIT
 publish_seconds=0
 published=0
 # The hook's own steps, summed over every pushed ref. Empty means the step never ran.
@@ -491,10 +504,27 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
   fi
 
   if ! gates_json="$(run_gates "$local_sha" "$remote_sha" "$enabled")"; then
-    # The deploy branch is the only one a failing gate blocks. Moving gates to
-    # push time was to stop failing checks emailing and building, not to stop
-    # work leaving a machine - so a feature branch carries the failure forward
-    # as a published report and lets the push through.
+    # run_gates runs in a command substitution, so the names of the failed gates come
+    # back in a file. A file that cannot be read is an unknown, and an unknown is not
+    # "not the secret scan": every branch refuses.
+    if ! failed_names="$(cat "$gate_failed_file" 2>/dev/null)"; then
+      echo "pre-push: refusing - could not tell which gate failed, so a failing secret-scan" >&2
+      echo "          cannot be ruled out, and a secret is published by the push itself." >&2
+      exit 1
+    fi
+    # A gate in refuse_everywhere refuses on every branch. Publishing a report would not
+    # take a secret back out of the remote, so none is published.
+    for rg_name in $refuse_everywhere; do
+      if listed "$rg_name" "$failed_names"; then
+        echo "pre-push: refusing - secret-scan failed, and a secret is published by the push itself, on any branch." >&2
+        echo "          Remove it from the commit that adds it (amend or rebase): a later commit that deletes it does not take it out of the push." >&2
+        exit 1
+      fi
+    done
+    # Every other gate's failure is judged by the branch. Moving gates to push time was
+    # to stop failing checks emailing and building, not to stop work leaving a machine -
+    # so a feature branch carries the failure forward as a published report and lets the
+    # push through.
     if [ "$remote_ref" = "refs/heads/$deploy_branch" ]; then
       echo "pre-push: refusing - $deploy_branch is the deploy branch." >&2
       echo "          Push this to another branch, or fix the gate above." >&2
