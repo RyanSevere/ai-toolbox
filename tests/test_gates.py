@@ -7,9 +7,10 @@
 # Last Updated: 2026-12-22
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
-#              against a local bare remote, including a second push of a
-#              feature branch whose first push failed. Skips where no POSIX
-#              shell is available rather than reporting a pass it did not earn.
+#              against a local bare remote, including which branches a failing
+#              gate refuses and a second push of a feature branch whose first
+#              push failed. Skips where no POSIX shell is available rather than
+#              reporting a pass it did not earn.
 ################################################################################
 # ===========================================================================
 #
@@ -2640,6 +2641,84 @@ class PrePushReport(PrePushCase):
         self.enabled("red")
         sha = self.commit()
         self.assertEqual(self.push(sha, "feature").returncode, 0)
+
+    SECRET_REFUSAL = (
+        "pre-push: refusing - secret-scan failed, and a secret is published by the push "
+        "itself, on any branch.\n"
+        "          Remove it from the commit that adds it (amend or rebase): a later commit "
+        "that deletes it does not take it out of the push.\n")
+
+    def red_secret_scan(self) -> str:
+        """A stub secret-scan that fails, listed and committed. Returns the commit."""
+        self.write(".githooks/gates/secret-scan.sh", "echo found\nexit 1\n")
+        self.enabled("secret-scan")
+        return self.commit()
+
+    def test_a_failing_secret_scan_refuses_a_feature_branch(self):
+        """Intent: a secret is published by the push itself, so a failing secret-scan
+        refuses the push on any branch and publishes no report.
+        Process: the hook is a shell script run against a real repository and bare remote."""
+        result = self.push(self.red_secret_scan(), "feature")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(self.SECRET_REFUSAL, result.stderr)
+        self.assertEqual(self.reports(), [])
+
+    def test_another_failing_gate_beside_a_passing_secret_scan_still_pushes(self):
+        """Characterisation: off the deploy branch, a gate other than secret-scan publishes
+        a failing report and lets the push through.
+        Process: the hook is a shell script run against a real repository and bare remote."""
+        self.write(".githooks/gates/secret-scan.sh", "echo clean\n")
+        self.write(".githooks/gates/red.sh", "echo red\nexit 1\n")
+        self.enabled("red", "secret-scan")
+        sha = self.commit()
+
+        result = self.push(sha, "feature")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reports = self.reports()
+        self.assertEqual(len(reports), 1, reports)
+        self.assertEqual(reports[0]["gates"]["red"]["status"], "fail")
+        self.assertEqual(reports[0]["gates"]["secret-scan"]["status"], "pass")
+
+    def test_a_failing_secret_scan_on_the_deploy_branch_gives_its_own_refusal(self):
+        """Intent: the secret-scan check comes before the deploy-branch one, so its text
+        is what a push to the deploy branch prints.
+        Process: the hook is a shell script run against a real repository and bare remote."""
+        result = self.push(self.red_secret_scan(), "main")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(self.SECRET_REFUSAL, result.stderr)
+        self.assertNotIn("is the deploy branch", result.stderr)
+
+    def push_after_a_gate_that_runs(self, damage: str):
+        """A feature-branch push whose one failing gate, not secret-scan, first runs `damage`
+        on every file in the hook's temporary folder, the failed names among them."""
+        temp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
+        self.write(".githooks/gates/red.sh",
+                   f'for f in "{temp.as_posix()}"/*; do {damage}; done\nexit 1\n')
+        self.enabled("red")
+        sha = self.commit()
+        with unittest.mock.patch.dict(os.environ, {"TMPDIR": temp.as_posix()}):
+            return self.push(sha, "feature")
+
+    def assert_refused_as_unknown(self, result) -> None:
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("could not tell which gate failed", result.stderr)
+        self.assertEqual(self.reports(), [])
+
+    def test_failed_names_that_cannot_be_read_refuse_a_feature_branch(self):
+        """Intent: not knowing which gate failed is never read as "not the secret scan".
+        A folder in the file's place cannot be read.
+        Process: only the running hook makes the file, so a gate it runs has to damage it."""
+        self.assert_refused_as_unknown(
+            self.push_after_a_gate_that_runs('rm -f "$f"; mkdir "$f"'))
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 1)() == 0, "root writes a read-only file")
+    def test_failed_names_that_were_never_written_refuse_a_feature_branch(self):
+        """Intent: a failed write leaves a readable, empty file, which names no gate and
+        so is as unknown as one that cannot be read.
+        Process: only the running hook makes the file, so a gate it runs has to damage it."""
+        self.assert_refused_as_unknown(self.push_after_a_gate_that_runs('chmod a-w "$f"'))
 
     def test_no_gate_config_refuses_the_push(self):
         """Intent: fail closed when the rendered file is missing. Defaulting to

@@ -57,8 +57,8 @@ publishes what they said.
   building a path from it.
 - `$1` is the commit being pushed. `$2` is the commit already on the remote,
   all zeros for a new branch. It is the previous push, not a safe start for a
-  range on a feature branch: a failing gate still pushes there, so an earlier
-  failure would fall outside the range. A gate that compares a range takes its
+  range on a feature branch: a failing gate other than `secret-scan` still
+  pushes there, so an earlier failure would fall outside the range. A gate that compares a range takes its
   start for an existing branch from `existing_branch_base` in
   `lib/commit_range.sh`; the rest ignore both.
 - Its standard input is closed, and it runs from the repository root.
@@ -103,8 +103,10 @@ with some enabled it prints one line per gate it runs.
   Read a key with `gate_config <key>` from `lib/gate_config.sh`, which reads
   the file and never sources it. It fails when the key is absent, and a gate
   must then refuse rather than assume a default.
-- Keys: `deploy-branch`, the branch a failing gate blocks; `identity-email`;
-  `config-dir`; and `consent-check`, in the profile's repository only.
+- Keys: `deploy-branch`, the branch where any failing gate blocks the push;
+  `identity-email`; `config-dir`; and `consent-check`, in the profile's
+  repository only. A failing `secret-scan` blocks every branch, because the
+  push itself publishes the secret.
 - `report-skip=<regex> <gate>[,<gate>...]`, once per ref, rendered from the
   profile's `gate_report.skip_allowed` (a list of `{ref: <regex>, gates:
   [<gate>, ...]}`). The check that reads the gate report treats a skipped
