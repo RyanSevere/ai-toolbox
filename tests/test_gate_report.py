@@ -4,13 +4,14 @@
 # Path: {PROJECT_ROOT}/tests/test_gate_report.py
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-12-18
+# Last Updated: 2026-12-22
 # Description: Covers the exit criteria of the gate report check plus the ways a
 #              report can be present and still worthless. Every case asserts
 #              that the answer is a refusal rather than a pass, because the
 #              defect this gate exists to prevent is a green signal over an
 #              unexamined push. A skipped required gate is a finding unless the
-#              profile declares an exemption for that gate on that ref.
+#              profile declares an exemption for that gate on that ref. A merge
+#              without a report does not cover a failing head.
 ################################################################################
 # ===========================================================================
 #
@@ -845,6 +846,152 @@ class MergeCoverAgainstRealGit(unittest.TestCase):
             self.assertFalse(accepted(self.base), before)
 
 
+class MergeCoverRun(unittest.TestCase):
+    """gate_report.py --merge-cover run whole, in a clone of a real origin whose reports are
+    published as the hook publishes them."""
+
+    def git(self, cwd: Path, *args: str, data: str | None = None) -> str:
+        done = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.test",
+             "-c", "commit.gpgsign=false", *args],
+            cwd=cwd, input=data, capture_output=True, text=True, env=_clean_env(), check=True)
+        return done.stdout.strip()
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.origin = self.work / "origin.git"
+        self.git(self.work, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        for key in ("uploadpack.allowReachableSHA1InWant", "uploadpack.allowAnySHA1InWant"):
+            self.git(self.origin, "config", key, "true")
+        self.seed = self.work / "seed"
+        self.git(self.work, "init", "-q", "-b", "main", str(self.seed))
+        self.git(self.seed, "remote", "add", "origin", str(self.origin))
+        self.gates = self.work / "gates"
+        self.gates.write_text("secret-scan\n", encoding="utf-8")
+        self.config = self.work / "gate-config"
+        self.config.write_text("deploy-branch=main\n", encoding="utf-8")
+        self.base = self.commit("base.txt")
+
+    def commit(self, name: str) -> str:
+        (self.seed / name).write_text(name, encoding="utf-8")
+        self.git(self.seed, "add", name)
+        self.git(self.seed, "commit", "-q", "-m", name)
+        return self.git(self.seed, "rev-parse", "HEAD")
+
+    def merge(self, into: str, other: str) -> str:
+        """A merge made as the server makes one, on the branch `into`."""
+        self.git(self.seed, "checkout", "-q", into)
+        self.git(self.seed, "merge", "-q", "--no-ff", "-m", "merge", other)
+        return self.git(self.seed, "rev-parse", "HEAD")
+
+    def publish(self, sha: str, status: str) -> None:
+        doc = json.dumps({"commit": sha, "gates": {"secret-scan": {"status": status}}})
+        blob = self.git(self.seed, "hash-object", "-w", "--stdin", data=doc)
+        # No newline: text mode on Windows would make it part of the file name.
+        tree = self.git(self.seed, "mktree", data=f"100644 blob {blob}\treport.json")
+        commit = self.git(self.seed, "commit-tree", tree, "-m", "report")
+        self.git(self.seed, "push", "-q", "origin", f"{commit}:refs/tags/gate-report/t/{sha}")
+
+    def push_all(self) -> None:
+        self.git(self.seed, "push", "-q", "origin", "--all")
+
+    def cover(self, sha: str, before: str, depth: int | None = None):
+        clone = self.work / f"clone{depth or 'full'}"
+        options = [f"--depth={depth}"] if depth else []
+        self.git(self.work, "clone", "-q", *options, self.origin.as_uri(), str(clone))
+        return subprocess.run(
+            [sys.executable, "-B", str(Path(gr.__file__)), "--merge-cover", "--sha", sha,
+             "--before", before, "--gates", str(self.gates), "--gate-config", str(self.config)],
+            cwd=clone, capture_output=True, text=True, env=_clean_env())
+
+    def merge_onto_a_feature_head(self, status: str) -> tuple[str, str]:
+        """(the server-side merge of main into feature, the feature head before it)."""
+        self.git(self.seed, "checkout", "-q", "-b", "feature")
+        head = self.commit("feature.txt")
+        self.git(self.seed, "checkout", "-q", "main")
+        self.publish(self.commit("main.txt"), "pass")
+        merge = self.merge("feature", "main")
+        self.publish(head, status)
+        self.push_all()
+        return merge, head
+
+    def test_a_merge_onto_a_head_whose_report_fails_is_refused(self):
+        """Intent: a server-side merge does not cover a failure the branch already held."""
+        merge, head = self.merge_onto_a_feature_head("fail")
+        ran = self.cover(merge, head)
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertIn(f"{head}: its report fails", ran.stderr)
+
+    def accepted_merge(self, depth: int | None):
+        """main's tip before the update is itself a server-side merge with no report, over a
+        base with no report; main then moves on, so a depth-1 clone's tip hides the base."""
+        self.git(self.seed, "checkout", "-q", "-b", "feature")
+        head = self.commit("feature.txt")
+        self.publish(head, "pass")
+        self.git(self.seed, "checkout", "-q", "-b", "side", self.base)
+        self.publish(self.commit("side.txt"), "pass")
+        server_merge = self.merge("main", "side")
+        merge = self.merge("feature", server_merge)
+        self.git(self.seed, "checkout", "-q", "main")
+        self.commit("later.txt")
+        self.push_all()
+        return self.cover(merge, head, depth)
+
+    def test_a_merge_of_a_deploy_server_merge_is_accepted_in_a_full_clone(self):
+        """Characterisation: two passing parents are still accepted."""
+        ran = self.accepted_merge(None)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_a_merge_of_a_deploy_server_merge_is_accepted_in_a_shallow_clone(self):
+        """Characterisation: two passing parents are still accepted in a shallow checkout,
+        where the deploy branch has to be fetched whole."""
+        ran = self.accepted_merge(1)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_a_gate_config_that_cannot_be_read_refuses(self):
+        """Intent: an unread gate-config names no deploy branch, and nothing is assumed."""
+        merge, head = self.merge_onto_a_feature_head("pass")
+        self.config.unlink()
+        ran = self.cover(merge, head)
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertIn("REFUSED:", ran.stderr)
+        self.assertIn("gate-config", ran.stderr)
+
+    def test_no_before_does_not_read_gate_config(self):
+        """Characterisation: with no history to accept, gate-config is not needed."""
+        merge, head = self.merge_onto_a_feature_head("pass")
+        self.config.unlink()
+        for before in ("", "0" * 40):
+            with self.subTest(before=before):
+                ran = self.cover(merge, before, depth=None if before else 50)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def no_report_on_main(self, config: str) -> subprocess.CompletedProcess:
+        """A merge whose main parent has no report, so only accepted history would cover it."""
+        self.git(self.seed, "checkout", "-q", "-b", "feature")
+        head = self.commit("feature.txt")
+        self.publish(head, "pass")
+        self.push_all()
+        merge = self.git(self.seed, "commit-tree", f"{head}^{{tree}}", "-p", head,
+                         "-p", self.base, "-m", "merge")
+        self.git(self.seed, "push", "-q", "origin", f"{merge}:refs/heads/update")
+        self.config.write_text(config, encoding="utf-8")
+        return self.cover(merge, head)
+
+    def test_a_deploy_branch_that_cannot_be_fetched_accepts_no_history(self):
+        """Intent: a failed lookup never reads as covered, and says which branch."""
+        ran = self.no_report_on_main("deploy-branch=absent\n")
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertIn("could not fetch the deploy branch absent", ran.stderr)
+
+    def test_no_deploy_branch_accepts_no_history(self):
+        """Intent: with no deploy branch named, no history is accepted, and it says so."""
+        ran = self.no_report_on_main("config-dir=.gates\n")
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertIn("no deploy-branch", ran.stderr)
+
+
 class RerunVerdicts(unittest.TestCase):
     """A gate the profile lists in report-rerun= is judged again in CI, and a CI fail beats a
     report pass."""
@@ -999,6 +1146,7 @@ class RerunAgainstARealCore(unittest.TestCase):
     def rerun(self, sha: str, config: Path, **extra_env: str):
         env = {**_clean_env(), "SHA": sha, "BEFORE": self.before, "GATE_CONFIG": str(config),
                "RUNNER_TEMP": str(self.temp), "CORE_URL_BASE": self.bases.as_uri(), **extra_env}
+        env.pop("PUSH_REMOTE_REF", None)
         return subprocess.run(["sh", str(ACTION / "rerun.sh")], cwd=self.repo, env=env,
                               capture_output=True, text=True)
 
@@ -1035,6 +1183,43 @@ class RerunAgainstARealCore(unittest.TestCase):
         self.assertEqual(ran.stdout.count("secret-scan"), 1, "a gate listed twice runs once")
         checked = self.check(sha, config, self.passing_report(sha))
         self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    KEY_LINE = "-----BEGIN " + "RSA PRIVATE KEY" + "-----\n"
+
+    def deploy_config(self) -> str:
+        """gate-config written in the pushed repository, where the gates read it, committed
+        and tracked as origin/main. Returns that commit."""
+        path = self.repo / ".githooks" / "gate-config"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("deploy-branch=main\n", encoding="utf-8")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "-m", "config")
+        sha = self.git(self.repo, "rev-parse", "HEAD")
+        self.git(self.repo, "update-ref", "refs/remotes/origin/main", sha)
+        return sha
+
+    def test_a_rerun_finds_what_an_earlier_push_of_the_branch_added(self):
+        """Intent: the CI re-run, with no PUSH_REMOTE_REF, does not lose a failure to a
+        later push of a feature branch."""
+        self.deploy_config()
+        self.before = self.push(self.KEY_LINE)
+        (self.repo / "c.txt").write_text("clean\n", encoding="utf-8")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "-m", "three")
+        sha = self.git(self.repo, "rev-parse", "HEAD")
+        ran = self.rerun(sha, self.config("report-rerun=secret-scan"))
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertIn("rerun secret-scan: FAIL", ran.stdout)
+
+    def test_a_rerun_on_the_deploy_branch_checks_the_range_as_pushed(self):
+        """Characterisation: the deploy ref already at the pushed commit does not empty the
+        range of a push to the deploy branch."""
+        self.before = self.deploy_config()
+        sha = self.push(self.KEY_LINE)
+        self.git(self.repo, "update-ref", "refs/remotes/origin/main", sha)
+        ran = self.rerun(sha, self.config("report-rerun=secret-scan"))
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertIn("rerun secret-scan: FAIL", ran.stdout)
 
     def test_a_tag_missing_from_the_core_fails_the_step(self):
         sha = self.push("nothing to see\n")

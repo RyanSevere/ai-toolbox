@@ -4,11 +4,12 @@
 # Path: {PROJECT_ROOT}/tests/test_lint_baseline.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-23
+# Last Updated: 2026-12-22
 # Description: Runs githooks/lib/lint_baseline.py against throwaway git repositories:
 #              files the repository does not own - the vendored core, and anything
-#              carrying the render stamp - are never linted, and a finding in an
-#              owned file is still reported.
+#              carrying the render stamp - are never linted, a finding in an
+#              owned file is still reported, and the base a push is linted
+#              against keeps an earlier push's finding in range.
 ################################################################################
 # ===========================================================================
 #
@@ -325,17 +326,72 @@ class PushBase(LintBaseline):
         self.assertEqual(code, 0, out)
         self.assertEqual(seen, [["c.py"]], out)
 
-    def test_existing_branch_keeps_the_remote_sha(self):
-        """Intent: ticket 189, Done when 2: a push to a branch that already exists is linted
-        against its remote sha, not the merge-base (which would add b.py)."""
+    def test_existing_branch_is_linted_from_the_merge_base(self):
+        """Intent: a push to a branch that already exists is linted from where it left the
+        deploy branch, so what an earlier push changed is linted again."""
         w = self.world()
         self.git("checkout", "-q", "feature")
         self.git("push", "-q", "origin", "feature")
         newest = self.commit("d.py")
         code, out, seen = self.run_main(newest, w["feature"], "refs/heads/feature")
         self.assertEqual(code, 0, out)
-        self.assertEqual(seen, [["d.py"]], out)
-        self.assertIn("range: as pushed (existing branch)", out)
+        self.assertEqual(seen, [["b.py", "d.py"]], out)
+        self.assertIn("range: merge-base with origin/main (existing branch)", out)
+
+    def test_a_finding_from_an_earlier_push_is_found_again(self):
+        """Intent: each linter that fails on one push of a feature branch still fails on the
+        next while the finding remains."""
+        self.world()
+        self.git("checkout", "-q", "feature")
+        self.write("eslint.config.js", "export default [];\n")
+        for rel in ("bad.py", "bad.js", "bad.sh"):
+            self.write(rel, "#!/bin/sh\n" if rel.endswith(".sh") else "x = 1\n")
+        first = self.commit("e.py")
+        newest = self.commit("d.py")
+
+        def runner(root, files, at):
+            return [(f, "X1", 1) for f in files if f.startswith("bad.")]
+
+        for tool, bad in (("ruff", "bad.py"), ("eslint", "bad.js"), ("shellcheck", "bad.sh")):
+            with self.subTest(tool=tool):
+                selector = self.lib.TOOLS[tool][0]
+                with unittest.mock.patch.dict(self.lib.TOOLS, {tool: (selector, runner)}), \
+                        unittest.mock.patch.dict(os.environ,
+                                                 {"PUSH_REMOTE_REF": "refs/heads/feature"}), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = self.lib.main(["--tool", tool, "--sha", newest, "--base", first,
+                                          "--remote", "origin"])
+                self.assertEqual(code, 1, out.getvalue())
+                self.assertIn(bad, out.getvalue())
+
+    def test_an_existing_branch_with_no_merge_base_lints_everything(self):
+        """Intent: a merge base that cannot be found widens the range, never narrows it."""
+        w = self.world()
+        self.git("checkout", "-q", "feature")
+        newest = self.commit("d.py")
+        code, out, seen = self.run_main(newest, w["feature"], "refs/heads/feature",
+                                        "--remote", "nowhere")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen, [["a.py", "b.py", "d.py"]], out)
+        self.assertIn("range: none (", out)
+        self.assertIn("every file is linted", out)
+
+    def test_without_a_pushed_ref_a_feature_commit_is_linted_from_the_merge_base(self):
+        """Intent: the CI re-run sets no PUSH_REMOTE_REF, and still lints what an earlier
+        push of the branch changed."""
+        w = self.world()
+        self.git("checkout", "-q", "feature")
+        newest = self.commit("d.py")
+        code, out, seen = self.run_main(newest, w["feature"], None)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen, [["b.py", "d.py"]], out)
+
+    def test_without_a_pushed_ref_a_missing_deploy_branch_keeps_the_given_base(self):
+        """Characterisation: with no PUSH_REMOTE_REF, no deploy-branch is not a refusal."""
+        w = self.world(deploy_branch=False)
+        code, out, seen = self.run_main(w["second"], w["first"], None)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen, [["c.py"]], out)
 
     def test_no_merge_base_lints_everything(self):
         """Intent: ticket 189, Done when 3: a new branch with no merge-base with the deploy
