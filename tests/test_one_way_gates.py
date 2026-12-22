@@ -4,14 +4,15 @@
 # Path: {PROJECT_ROOT}/tests/test_one_way_gates.py
 # Created by: Ryan Severe
 # Created: 2026-10-15
-# Last Updated: 2026-11-13
+# Last Updated: 2026-12-22
 # Description: Runs each one-way gate in githooks/one-way/ against a throwaway
 #              repository, red on a planted violation and green on a clean
 #              tree, and refusing when its pattern file is missing or empty.
 #              The gates are run by nothing yet; these tests are their only
 #              check until a profile wires them in. The self pre-push hook in
 #              githooks/self/ is tested by real pushes from a throwaway clone
-#              to a throwaway bare remote.
+#              to a throwaway bare remote. Two cases check that a refusal holds
+#              on the next push.
 ################################################################################
 # ===========================================================================
 #
@@ -197,6 +198,20 @@ class LeakDenylist(PatternFileRules, OneWayCase):
         self.assertEqual(result.returncode, 1, self.output(result))
         self.assertIn("x.md:1", self.output(result))
 
+    def test_a_string_from_an_earlier_refused_push_is_refused_again(self):
+        """Characterisation: a refused push does not move the remote, so the next push from
+        the same start still holds the line."""
+        self.write("a.txt")
+        base = self.commit()
+        self.write("x.md", f"{self.SECRET}\n")
+        patterns = self.patterns(self.SECRET)
+        first = self.commit("first")
+        self.assertEqual(self.run_one_way(patterns, first, base).returncode, 1)
+        self.write("b.txt")
+        result = self.run_one_way(patterns, self.commit("second"), base)
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertIn("x.md:1", result.stdout)
+
     def test_patterns_are_fixed_strings_not_expressions(self):
         """Intent: fixed strings. A dot is a dot, so `198.51.100.` does not
         match `198x51y100`, and a mistyped expression cannot silently match nothing."""
@@ -314,6 +329,20 @@ class AuthorDomains(PatternFileRules, OneWayCase):
         """Intent: green on a clean push."""
         result = self.run_with(self.patterns("corp.example"))
         self.assertEqual(result.returncode, 0, self.output(result))
+
+    def test_a_commit_refused_on_one_push_is_refused_on_the_next(self):
+        """Characterisation: the commit list is every commit not on the deploy branch, so a
+        later push of the branch still holds the refused one."""
+        self.write(".githooks/gate-config", "deploy-branch=main\n")
+        base = self.commit_as(self.ME, self.ME, "base")
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        first = self.commit_as(self.WORK, self.ME, "first")
+        patterns = self.patterns("corp.example")
+        self.assertEqual(self.run_one_way(patterns, first, base).returncode, 1)
+        second = self.commit_as(self.ME, self.ME, "second")
+        result = self.run_one_way(patterns, second, first)
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertIn(first[:7], result.stdout)
 
     def test_only_the_pushed_range_is_checked(self):
         """Intent: a denylisted commit already on the remote must not block every later push.

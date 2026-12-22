@@ -4,10 +4,10 @@
 # Path: {PROJECT_ROOT}/githooks/README.md
 # Created by: Ryan Severe
 # Created: 2026-10-19
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-22
 # Description: The gate wireframe - what a gate is, how the pre-push hook runs
-#              it, and how a profile declares and enables one. Names no
-#              toolchain and no hosting service.
+#              it, where its range starts, and how a profile declares and
+#              enables one. Names no toolchain and no hosting service.
 ################################################################################
 # ===========================================================================
 #
@@ -56,8 +56,11 @@ publishes what they said.
   digit. The hook refuses any other name in the enabled list rather than
   building a path from it.
 - `$1` is the commit being pushed. `$2` is the commit already on the remote,
-  all zeros for a new branch. A gate that compares a range needs both; the
-  rest ignore them.
+  all zeros for a new branch. It is the previous push, not a safe start for a
+  range on a feature branch: a failing gate still pushes there, so an earlier
+  failure would fall outside the range. A gate that compares a range takes its
+  start for an existing branch from `existing_branch_base` in
+  `lib/commit_range.sh`; the rest ignore both.
 - Its standard input is closed, and it runs from the repository root.
 - **Exit 0 passes. Any other exit fails, and what it printed is the reason.**
   Say what was found, where, and how to fix it. A gate that fails silently

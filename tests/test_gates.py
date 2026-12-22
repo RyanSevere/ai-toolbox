@@ -4,11 +4,12 @@
 # Path: {PROJECT_ROOT}/tests/test_gates.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-12-18
+# Last Updated: 2026-12-22
 # Description: Runs each generic pre-push gate in githooks/gates/ against a
 #              throwaway repository, both ways, and the pre-push hook itself
-#              against a local bare remote. Skips where no POSIX shell is
-#              available rather than reporting a pass it did not earn.
+#              against a local bare remote, including a second push of a
+#              feature branch whose first push failed. Skips where no POSIX
+#              shell is available rather than reporting a pass it did not earn.
 ################################################################################
 # ===========================================================================
 #
@@ -141,6 +142,30 @@ class GateCase(unittest.TestCase):
         )
 
 
+def push_gate(case: unittest.TestCase, ref: str | None, *args: str):
+    """Runs the case's gate as the hook does for the ref being pushed. A ref of None leaves
+    PUSH_REMOTE_REF unset, as the CI re-run does."""
+    env = {k: v for k, v in os.environ.items() if k != "PUSH_REMOTE_REF"}
+    if ref is not None:
+        env["PUSH_REMOTE_REF"] = ref
+    with unittest.mock.patch.dict(os.environ, env, clear=True):
+        return case.run_gate(*args)
+
+
+def branch_off_deploy(case: unittest.TestCase, **config: str) -> str:
+    """A base commit tracked as origin/main, then a feature branch checked out. Returns it."""
+    case.gate_config(deploy_branch="main", **config)
+    case.write("a.txt")
+    base = case.commit("base")
+    case.git("update-ref", "refs/remotes/origin/main", base)
+    case.git("checkout", "-q", "-b", "feature")
+    return base
+
+
+FEATURE = "refs/heads/feature"
+MERGE_BASE_LINE = "range: merge-base with origin/main (existing branch)"
+
+
 class DeadVariants(GateCase):
     gate = "dead-variants"
 
@@ -177,6 +202,32 @@ class NoChangeDocs(GateCase):
         base = self.commit()
         self.write("notes/NEW.md", "# new\n")
         self.assertEqual(self.run_gate(self.commit("second"), base).returncode, 0)
+
+    def test_markdown_from_an_earlier_push_is_refused_again(self):
+        """Intent: a gate that fails on one push of a feature branch still fails on the next
+        while the fault remains."""
+        base = branch_off_deploy(self, config_dir=".github")
+        self.write("WHAT.md", "# notes\n")
+        first = self.commit("first")
+        self.assertEqual(push_gate(self, FEATURE, first, "0" * 40).returncode, 0)
+        self.assertEqual(push_gate(self, FEATURE, first, base).returncode, 1)
+        self.write("b.txt")
+        result = push_gate(self, FEATURE, self.commit("second"), first)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("WHAT.md", result.stdout)
+        self.assertIn(MERGE_BASE_LINE, result.stdout)
+
+    def test_no_merge_base_compares_with_the_empty_tree(self):
+        """Intent: a merge base that cannot be found widens the range, never narrows it."""
+        self.gate_config(config_dir=".github", deploy_branch="main")
+        self.write("WHAT.md", "# notes\n")
+        first = self.commit("first")
+        self.write("b.txt")
+        result = push_gate(self, FEATURE, self.commit("second"), first)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("WHAT.md", result.stdout)
+        self.assertIn("range: none (existing branch, no merge base with origin/main)",
+                      result.stdout)
 
     def test_no_base_is_not_a_failure(self):
         self.write("a.txt")
@@ -544,6 +595,57 @@ class SecretScan(GateCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("island.md:1", result.stdout)
         self.assertIn("scanning the whole history (new branch, no merge base)", result.stdout)
+
+    def test_a_match_from_an_earlier_push_is_refused_again(self):
+        """Intent: a gate that fails on one push of a feature branch still fails on the next
+        while the fault remains."""
+        base = branch_off_deploy(self)
+        self.write("added.md", f"`{self.FAKE_HEX}`\n")
+        first = self.commit("first")
+        self.assertEqual(push_gate(self, FEATURE, first, base).returncode, 1)
+        self.write("new.txt", "clean\n")
+        result = push_gate(self, FEATURE, self.commit("second"), first)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("added.md:1", result.stdout)
+        self.assertIn(MERGE_BASE_LINE, result.stdout)
+
+    def test_a_push_to_the_deploy_branch_is_scanned_as_pushed(self):
+        """Intent: the deploy branch keeps the previous push as its start."""
+        base = branch_off_deploy(self)
+        self.write("added.md", f"`{self.FAKE_HEX}`\n")
+        first = self.commit("first")
+        self.write("new.txt", "clean\n")
+        result = push_gate(self, "refs/heads/main", self.commit("second"), first)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("range: as pushed (deploy branch)", result.stdout)
+        self.assertNotEqual(base, first)
+
+    def test_the_deploy_branch_merged_in_is_not_scanned_again(self):
+        """Intent: a branch that merged the deploy branch in is compared from that merged
+        point, so the deploy branch's own lines are not new on it."""
+        base = branch_off_deploy(self)
+        self.write("mine.txt", "clean\n")
+        first = self.commit("first")
+        self.git("checkout", "-q", "-b", "trunk", base)
+        self.write("theirs.md", f"`{self.FAKE_HEX}`\n")
+        self.git("update-ref", "refs/remotes/origin/main", self.commit("deploy moves"))
+        self.git("checkout", "-q", "feature")
+        self.git("merge", "-q", "--no-ff", "-m", "merge deploy", "trunk")
+        result = push_gate(self, FEATURE, self.git("rev-parse", "HEAD"), first)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(MERGE_BASE_LINE, result.stdout)
+
+    def test_an_existing_branch_with_no_merge_base_is_scanned_whole(self):
+        """Intent: a merge base that cannot be found widens the range, never narrows it."""
+        self.gate_config(deploy_branch="main")
+        self.write("old.md", f"`{self.FAKE_HEX}`\n")
+        first = self.commit("first")
+        self.write("new.txt", "clean\n")
+        result = push_gate(self, FEATURE, self.commit("second"), first)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("old.md:1", result.stdout)
+        self.assertIn("range: none (existing branch, no merge base with origin/main)",
+                      result.stdout)
 
     def test_existing_branch_still_scans_only_its_own_diff(self):
         tip = self.deploy_branch_with_old_match()
@@ -1402,6 +1504,42 @@ class Typecheck(GateCase):
         result = self.run_gate(self.commit("second"), base)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("skipped: every file in", result.stdout)
+
+    def test_a_refusal_is_not_lost_to_a_push_of_rendered_output(self):
+        """Intent: a gate that fails on one push of a feature branch still fails on the next
+        while the fault remains, whatever that next push holds."""
+        base = branch_off_deploy(self)
+        self.write("loose/other.ts", "export const y = 2;\n")
+        first = self.commit("first")
+        self.assertEqual(push_gate(self, FEATURE, first, base).returncode, 1)
+        self.write("AGENTS.md", STAMPED)
+        result = push_gate(self, FEATURE, self.commit("second"), first)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no tsconfig anywhere", result.stdout)
+        self.assertIn(MERGE_BASE_LINE, result.stdout)
+
+    def test_a_branch_of_rendered_output_still_skips_from_the_merge_base(self):
+        """Intent: the skip judges the range the branch added, and names where it starts."""
+        self.write("src/main.ts", "export const x = 1;\n")
+        base = branch_off_deploy(self)
+        self.write("AGENTS.md", STAMPED)
+        first = self.commit("first")
+        self.write("CLAUDE.md", STAMPED)
+        second = self.commit("second")
+        result = push_gate(self, FEATURE, second, first)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"skipped: every file in {base}..{second}", result.stdout)
+        self.assertIn(MERGE_BASE_LINE, result.stdout)
+
+    def test_no_merge_base_does_not_skip(self):
+        """Intent: with no merge base there is nothing to judge, so the skip does not apply."""
+        self.gate_config(deploy_branch="main")
+        self.write("src/main.ts", "export const x = 1;\n")
+        first = self.commit("first")
+        self.write("AGENTS.md", STAMPED)
+        result = push_gate(self, FEATURE, self.commit("second"), first)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no tsconfig anywhere", result.stdout)
 
     def test_typescript_outside_every_tsconfig_is_refused(self):
         self.write("app/tsconfig.json", "{}\n")

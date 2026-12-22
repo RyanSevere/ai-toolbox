@@ -4,9 +4,10 @@
 # Path: {PROJECT_ROOT}/githooks/lib/lint_baseline.py
 # Created by: Ryan Severe
 # Created: 2026-09-28
-# Last Updated: 2026-11-23
+# Last Updated: 2026-12-22
 # Description: Runs a linter - ShellCheck, ruff or eslint - on the files a push
-#              changes and fails only on findings its committed baseline does
+#              changes (on a feature branch, since it left the deploy branch)
+#              and fails only on findings its committed baseline does
 #              not already hold, so existing debt does not block every push but
 #              new debt does. Lints the commit being pushed, never the working
 #              tree, which on Windows carries CRLF the commit does not. A
@@ -386,13 +387,36 @@ def resolve(rev: str) -> str | None:
     return out if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", out) else None
 
 
+def merge_base(sha: str, remote: str, deploy: str) -> str | None:
+    """The merge-base of sha and the remote's deploy branch, or None when there is none."""
+    try:
+        result = subprocess.run(["git", "merge-base", sha, f"refs/remotes/{remote}/{deploy}"],
+                                capture_output=True, timeout=TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = result.stdout.decode().strip() if result.returncode == 0 else ""
+    return out if re.fullmatch(r"[0-9a-f]{40,64}", out) else None
+
+
 def choose_base(sha: str, base_arg: str, remote: str) -> tuple[str | None, str]:
-    """The base a push is linted against, and the range line saying so. Chosen as the tests
-    gate chooses its range: the remote sha for the deploy branch and for an existing branch,
-    the merge-base with the remote's deploy branch for a new one, nothing when there is none."""
+    """The base a push is linted against, and the range line saying so. The deploy branch is
+    linted against the remote sha. Any other branch, new or existing, is linted from the
+    merge-base with the remote's deploy branch, so a finding an earlier push left is found
+    again; with no merge-base every file is linted. With no PUSH_REMOTE_REF, as in the CI
+    re-run, an existing branch takes the merge-base unless it is sha itself, and otherwise
+    the base given. commit_range.sh makes the same choice for the shell gates."""
     pushed = os.environ.get("PUSH_REMOTE_REF", "")
     given = resolve(base_arg)
+    existing = bool(base_arg) and not ZERO.match(base_arg)
     if not pushed:
+        if existing:
+            try:
+                deploy = deploy_branch(sha)
+            except LintError:
+                deploy = None
+            base = merge_base(sha, remote, deploy) if deploy else None
+            if base and base != sha:
+                return base, f"range: merge-base with {remote}/{deploy} (existing branch)"
         if given:
             return given, "range: as pushed (no pushed ref given)"
         return None, "range: none (no pushed ref and no usable base; every file is linted)"
@@ -401,17 +425,11 @@ def choose_base(sha: str, base_arg: str, remote: str) -> tuple[str | None, str]:
         if given:
             return given, "range: as pushed (deploy branch)"
         return None, "range: none (deploy branch with no usable base; every file is linted)"
-    if given:
-        return given, "range: as pushed (existing branch)"
-    try:
-        result = subprocess.run(["git", "merge-base", sha, f"refs/remotes/{remote}/{deploy}"],
-                                capture_output=True, timeout=TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        result = None
-    out = result.stdout.decode().strip() if result is not None and result.returncode == 0 else ""
-    if re.fullmatch(r"[0-9a-f]{40,64}", out):
-        return out, f"range: merge-base with {remote}/{deploy} (new branch)"
-    return None, (f"range: none (new branch with no merge-base with {remote}/{deploy}; "
+    kind = "existing" if existing else "new"
+    base = merge_base(sha, remote, deploy)
+    if base:
+        return base, f"range: merge-base with {remote}/{deploy} ({kind} branch)"
+    return None, (f"range: none ({kind} branch with no merge-base with {remote}/{deploy}; "
                   "every file is linted)")
 
 

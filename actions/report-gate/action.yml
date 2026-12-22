@@ -3,14 +3,15 @@
 # Path: {PROJECT_ROOT}/actions/report-gate/action.yml
 # Created by: Ryan Severe
 # Created: 2026-11-18
-# Last Updated: 2026-12-18
+# Last Updated: 2026-12-22
 # Description: Fetches the pre-push gate report for a commit and validates it.
 #              Used by the report-gate workflow, and by any deploy that must
 #              not run on an ungated commit. Absence is failure: a skipped hook
 #              publishes no report, and a report bound to a different commit is
 #              treated exactly like a missing one. A skipped required gate is
 #              accepted only where the profile declared an exemption for it. A
-#              merge commit with no report is judged on its parents' reports.
+#              merge commit with no report is judged on its parents' reports, and
+#              history counts without one only where it is on the deploy branch.
 #              Where the profile's test-roots has a requires: line it is also
 #              tested: the packages that line names are installed, the tests
 #              gate is run on its own tree, and a merge without a passing run
@@ -68,7 +69,7 @@ inputs:
     required: false
     default: .githooks/gate-config
   before:
-    description: The branch tip before this push (for a pull request update, its previous head); empty for a manual run or a new branch
+    description: The branch tip before this push (for a pull request update, its previous head); empty for a manual run or a new branch. A merge's history it holds counts as covered only where it is also on the deploy branch
     required: false
     default: ${{ github.event.before }}
   ref:
@@ -145,8 +146,9 @@ runs:
           # its suite needs, the tests gate also ran on the merge commit's own tree and
           # must have passed; the verdicts are passed on. Without that declaration the
           # merged tree is not tested, and the output says so. Output is held so a pass
-          # does not read as a refusal. History the branch held before this push is the
-          # base case: it was judged when it landed.
+          # does not read as a refusal. History the branch held before this push that is
+          # also on the deploy branch is the base case: it was judged when it landed. Any
+          # other commit is judged by its own report first.
           verdicts=()
           if [ "$DECLARED" = "yes" ]; then
             verdicts=(--rerun "$RUNNER_TEMP/rerun.txt")
@@ -156,6 +158,7 @@ runs:
             --sha "$SHA" \
             --before "$BEFORE" \
             --gates "$GATES" \
+            --gate-config "$GATE_CONFIG" \
             ${verdicts[@]+"${verdicts[@]}"} 2>&1)"; then
             echo "No gate report for $SHA."
             echo "$cover"
