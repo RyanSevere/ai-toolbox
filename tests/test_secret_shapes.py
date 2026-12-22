@@ -4,12 +4,13 @@
 # Path: {PROJECT_ROOT}/tests/test_secret_shapes.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-17
+# Last Updated: 2026-12-22
 # Description: Tests for githooks/lib/secret_shapes.py, the one source of the
 #              credential shapes. find() reports each shape and skips
 #              placeholders, the opt-out and clean lines; the command line
 #              reads path:line: text on stdin, reports where and never what,
-#              and exits 1 on any hit. Fixture values are built at run time
+#              and exits 1 on any hit. Run as a script it reads any bytes and
+#              splits only on line feeds. Fixture values are built at run time
 #              from obviously fake parts. Stdlib only.
 ################################################################################
 # ===========================================================================
@@ -50,6 +51,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import subprocess
 import sys
 import unittest
@@ -359,6 +361,27 @@ class CommandLine(unittest.TestCase):
                                       capture_output=True, text=True, check=False)
                 self.assertEqual(done.returncode, code)
                 self.assertNotIn(HEX, done.stdout)
+
+    def run_script(self, data: bytes) -> subprocess.CompletedProcess:
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
+        return subprocess.run([sys.executable, "-B", str(MODULE)], input=data,
+                              capture_output=True, env=env, check=False)
+
+    def test_bytes_that_are_not_utf_8_are_still_scanned(self):
+        """Intent: input the scanner cannot decode must not stop it before it reports, so a
+        match after the bad byte is found whatever the environment's encoding says.
+        Process: the decoding of standard input is set where the script starts."""
+        done = self.run_script(b"a.py:1: \xff junk\nb.py:2: \xff " + HEX.encode() + b"\n")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stdout.split(b"\n")[0].rstrip(b"\r"), b"b.py:2: hex")
+
+    def test_only_a_line_feed_ends_a_line(self):
+        """Intent: a lone carriage return inside an added line must not split the match off
+        from its location.
+        Process: the line splitting of standard input is set where the script starts."""
+        done = self.run_script(b"a.py:1: x\r " + HEX.encode() + b"\n")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn(b"a.py:1: hex", done.stdout)
 
 
 if __name__ == "__main__":

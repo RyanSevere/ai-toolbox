@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/docs/DESIGN.md
 # Created by: Ryan Severe
 # Created: 2026-11-19
-# Last Updated: 2026-12-14
+# Last Updated: 2026-12-22
 # Description: How the ai-toolbox core is put together - seeds and rendered
 #              output, the core and a profile, tiers, the example profile, the
 #              tools that manage a profile, and the one-way gates. Moved from
@@ -212,7 +212,7 @@ supplies and reports where it found a match, never what it matched.
 
 | Gate | Script | What it refuses |
 |---|---|---|
-| 1 | `leak-denylist.sh PATTERNS LOCAL_SHA REMOTE_SHA` | A push whose added lines contain any string on the profile's denylist: repository names, private address prefixes, employer strings. |
+| 1 | `leak-denylist.sh PATTERNS LOCAL_SHA REMOTE_SHA [REMOTE]` | A push where a line added by any commit in it, not only the net change, contains any string on the profile's denylist: repository names, private address prefixes, employer strings. |
 | 2 | `no-core-remote.sh CORE_URL PUSH_URL` | A push whose remote is the core repository, whatever URL form names it. A backstop: a vendored profile has no such remote by construction. |
 | 3 | `author-domains.sh DOMAINS LOCAL_SHA REMOTE_SHA` | A push carrying any commit authored or committed under a denylisted domain or its subdomains. Names the commit, never the address. |
 | 4 | `core-names-no-profile.sh NAMES TREE` | A core tree in which any file names a profile from the supplied list. It scans a given tree, because in a profile the core is a directory inside it. |

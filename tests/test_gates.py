@@ -9,7 +9,8 @@
 #              throwaway repository, both ways, and the pre-push hook itself
 #              against a local bare remote, including which branches a failing
 #              gate refuses and a second push of a feature branch whose first
-#              push failed. Skips where no POSIX shell is available rather than
+#              push failed. The secret scan cases check that every commit in a
+#              push is read. Skips where no POSIX shell is available rather than
 #              reporting a pass it did not earn.
 ################################################################################
 # ===========================================================================
@@ -654,6 +655,110 @@ class SecretScan(GateCase):
         result = self.run_gate(self.commit("branch"), tip)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("scanning", result.stdout)
+
+    def match_line(self) -> str:
+        return f"`{self.FAKE_HEX}`\n"
+
+    def test_a_match_a_later_commit_removes_is_still_refused(self):
+        """Intent: a push publishes every commit in it, not only the net change.
+        Process: the behaviour is how the gate reads git's own history."""
+        self.write("a.txt")
+        base = self.commit()
+        self.write("added.md", self.match_line())
+        bad = self.commit("adds")
+        (self.repo / "added.md").unlink()
+        result = self.run_gate(self.commit("removes"), base)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{bad[:12]} added.md:1", result.stdout)
+        self.assertIn("amending or rebasing", result.stdout)
+        self.assertIn("in the commit that adds it", result.stdout)
+        self.assertNotIn(self.FAKE_HEX, result.stdout + result.stderr)
+
+    def test_a_line_written_only_in_a_merge_commit_is_refused(self):
+        """Intent: a line written while merging is in no parent, so only the merge commit
+        holds it, with two parents or more.
+        Process: the combined diff format is git's own."""
+        for sides in (1, 2):
+            with self.subTest(sides=sides):
+                self.setUp()
+                self.git("checkout", "-q", "-b", "trunk")
+                self.write("a.txt")
+                base = self.commit("base")
+                names = [f"side{number}" for number in range(sides)]
+                for name in names:
+                    self.git("checkout", "-q", "-b", name, base)
+                    self.write(f"{name}.txt")
+                    self.commit(name)
+                self.git("checkout", "-q", "trunk")
+                self.write("trunk.txt")
+                self.commit("trunk moves")
+                self.git("merge", "-q", "--no-ff", "--no-commit", *names)
+                self.write("merged.md", "clean\n" + self.match_line())
+                merge = self.commit("merge")
+                self.assertEqual(len(self.git("log", "-1", "--format=%P").split()), sides + 1)
+                (self.repo / "merged.md").unlink()
+                result = self.run_gate(self.commit("removes"), base)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"{merge[:12]} merged.md:2", result.stdout)
+
+    def test_a_merge_does_not_report_a_line_from_outside_the_range(self):
+        """Intent: a line a parent before the start already had is not new in the merge, even
+        where the merged file differs from both parents.
+        Process: the combined diff format is git's own."""
+        self.gate_config(deploy_branch="main")
+        body = "a\nb\nc\nd\ne\nf\ng\n"
+        self.write("shared.txt", body)
+        base = self.commit("base")
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("shared.txt", body + "mine\n")
+        first = self.commit("first")
+        self.git("checkout", "-q", "-b", "trunk", base)
+        self.write("shared.txt", self.match_line() + body)
+        self.git("update-ref", "refs/remotes/origin/main", self.commit("deploy moves"))
+        self.git("checkout", "-q", "feature")
+        self.git("merge", "-q", "--no-ff", "-m", "merge deploy", "trunk")
+        result = push_gate(self, FEATURE, self.git("rev-parse", "HEAD"), first)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(MERGE_BASE_LINE, result.stdout)
+
+    def test_content_that_looks_like_a_diff_header_is_read_as_content(self):
+        """Characterisation: inside a hunk every line is content, so the path and the line
+        number hold, and a path with spaces carries no tab.
+        Process: the headers are git's own."""
+        result = self.pushed("my notes.md", "++ b/elsewhere.txt\n" + "0" * 40 + "\n"
+                             + "diff --git a/x b/x\n" + self.match_line())
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"{self.git('rev-parse', 'HEAD')[:12]} my notes.md:4", result.stdout)
+        self.assertNotIn("elsewhere", result.stdout)
+
+    def test_a_scanner_that_does_not_finish_refuses(self):
+        """Intent: a scanner that stops early has not scanned the lines, so it is never a
+        clean reading: exit 1 with no output, or any other code.
+        Process: the gate judges the exit code of a program it starts."""
+        self.write("a.txt")
+        base = self.commit()
+        self.write("new.txt", "clean\n")
+        tip = self.commit("second")
+        stubs = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, stubs, ignore_errors=True)
+        stub = stubs / "python"
+        for code in (1, 3):
+            with self.subTest(code=code):
+                stub.write_text(f'#!/bin/sh\n[ "$1" = "-c" ] && exit 0\nexit {code}\n',
+                                encoding="utf-8", newline="\n")
+                stub.chmod(0o755)
+                result = self.run_gate(tip, base, path_prefix=str(stubs))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"the secret scanner did not finish (exit {code})", result.stdout)
+
+    def test_commits_that_cannot_be_read_refuse(self):
+        """Intent: unknown is not zero - a range git cannot list was not scanned.
+        Process: the failure is git's own."""
+        self.write("a.txt")
+        result = self.run_gate("f" * 40, self.commit())
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("could not read the commits", result.stdout)
 
 
 class SecretDefaults(GateCase):

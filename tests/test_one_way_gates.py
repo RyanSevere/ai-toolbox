@@ -12,7 +12,8 @@
 #              check until a profile wires them in. The self pre-push hook in
 #              githooks/self/ is tested by real pushes from a throwaway clone
 #              to a throwaway bare remote. Two cases check that a refusal holds
-#              on the next push.
+#              on the next push. The leak denylist cases check that every
+#              commit in a push is read, not only its net change.
 ################################################################################
 # ===========================================================================
 #
@@ -228,6 +229,93 @@ class LeakDenylist(PatternFileRules, OneWayCase):
         self.commit()
         result = self.run_one_way(self.patterns(self.SECRET), "f" * 40, ZERO)
         self.assertEqual(result.returncode, 1, self.output(result))
+
+    def test_commits_that_cannot_be_read_refuse_from_a_known_start(self):
+        """Intent: unknown is not zero, on an existing branch as on a new one.
+        Process: the failure is git's own."""
+        self.write("a.txt")
+        base = self.commit()
+        result = self.run_one_way(self.patterns(self.SECRET), "f" * 40, base)
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertIn("could not compute", result.stdout)
+
+    def test_a_string_a_later_commit_removes_is_still_refused(self):
+        """Intent: a push publishes every commit in it, not only the net change.
+        Process: the behaviour is how the gate reads git's own history."""
+        self.write("a.txt")
+        base = self.commit()
+        self.write("x.md", f"{self.SECRET}\n")
+        bad = self.commit("adds")
+        (self.repo / "x.md").unlink()
+        result = self.run_one_way(self.patterns(self.SECRET), self.commit("removes"), base)
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertIn(f"{bad[:12]} x.md:1", result.stdout)
+        self.assertIn("amending or rebasing", result.stdout)
+        self.assertNotIn(self.SECRET.lower(), self.output(result).lower())
+
+    def test_a_string_written_only_in_a_merge_commit_is_refused(self):
+        """Intent: a line written while merging is in no parent, so only the merge commit
+        holds it.
+        Process: the combined diff format is git's own."""
+        self.git("checkout", "-q", "-b", "trunk")
+        self.write("a.txt")
+        base = self.commit("base")
+        self.git("checkout", "-q", "-b", "side")
+        self.write("side.txt")
+        self.commit("side")
+        self.git("checkout", "-q", "trunk")
+        self.write("trunk.txt")
+        self.commit("trunk moves")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "side")
+        self.write("merged.md", f"clean\n{self.SECRET}\n")
+        merge = self.commit("merge")
+        (self.repo / "merged.md").unlink()
+        result = self.run_one_way(self.patterns(self.SECRET), self.commit("removes"), base)
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertIn(f"{merge[:12]} merged.md:2", result.stdout)
+
+    def test_a_merge_does_not_report_a_line_from_outside_the_range(self):
+        """Intent: a line the remote already had is not new in a merge that brings it in,
+        even where the merged file differs from both parents.
+        Process: the combined diff format is git's own."""
+        body = "a\nb\nc\nd\ne\nf\ng\n"
+        self.git("checkout", "-q", "-b", "trunk")
+        self.write("shared.txt", body)
+        base = self.commit("base")
+        self.write("shared.txt", f"{self.SECRET}\n{body}")
+        remote = self.commit("already on the remote")
+        self.git("checkout", "-q", "-b", "feature", base)
+        self.write("shared.txt", body + "mine\n")
+        self.commit("mine")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "trunk")
+        result = self.run_one_way(self.patterns(self.SECRET),
+                                  self.git("rev-parse", "HEAD"), remote)
+        self.assertEqual(result.returncode, 0, self.output(result))
+
+    def test_a_new_branch_with_no_remote_name_reads_every_commit(self):
+        """Intent: with no known start and no remote named, a removed line in any commit is
+        still published.
+        Process: the behaviour is how the gate reads git's own history."""
+        self.write("x.md", f"{self.SECRET}\n")
+        bad = self.commit("adds")
+        (self.repo / "x.md").unlink()
+        tip = self.commit("removes")
+        patterns = self.patterns(self.SECRET)
+        for remote_name in ((), ("",)):
+            with self.subTest(remote_name=remote_name):
+                result = self.run_one_way(patterns, tip, ZERO, *remote_name)
+                self.assertEqual(result.returncode, 1, self.output(result))
+                self.assertIn(f"{bad[:12]} x.md:1", result.stdout)
+
+    def test_a_new_branch_names_a_match_at_the_tip(self):
+        """Intent: every location says where, and the tip read has no commit to name.
+        Process: the behaviour is how the gate reads git's own tree."""
+        self.write("x.md", f"{self.SECRET}\n")
+        head = self.commit()
+        result = self.run_one_way(self.patterns(self.SECRET), head, ZERO)
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertIn("tip x.md:1", result.stdout)
+        self.assertIn(f"{head[:12]} x.md:1", result.stdout)
 
 
 class NoCoreRemote(OneWayCase):
@@ -508,6 +596,33 @@ class SelfPrePush(OneWayCase):
         result = self.push("origin", "feature")
         self.assertEqual(result.returncode, 0, self.output(result))
         self.assertEqual(self.remote_sha("feature"), sha)
+
+    def test_a_new_branch_passes_a_removed_match_the_remote_already_has(self):
+        """Intent: commits the remote already has are not in the push, so a string removed
+        from public history long ago must not refuse every new branch.
+        Process: the remote's name comes from a real push."""
+        self.home_patterns(self.SECRET)
+        self.write("old.md", f"{self.SECRET}\n")
+        self.commit("adds")
+        (self.repo / "old.md").unlink()
+        self.commit("removes")
+        self.git("push", "-q", "--no-verify", "origin", "dev")
+        sha = self.branch("feature", "x.md", "nothing personal\n")
+        result = self.push("origin", "feature")
+        self.assertEqual(result.returncode, 0, self.output(result))
+        self.assertEqual(self.remote_sha("feature"), sha)
+
+    def test_a_removed_match_in_a_new_branchs_own_commits_is_refused(self):
+        """Intent: the branch's own commits are published with it, removed lines and all.
+        Process: the remote's name comes from a real push."""
+        self.home_patterns(self.SECRET)
+        bad = self.branch("feature", "x.md", f"{self.SECRET}\n")
+        (self.repo / "x.md").unlink()
+        self.commit("removes")
+        result = self.push("origin", "feature")
+        self.assertNotEqual(result.returncode, 0, self.output(result))
+        self.assertEqual(self.remote_sha("feature"), "")
+        self.assertIn(f"{bad[:12]} x.md:1", self.output(result))
 
     def test_one_bad_ref_refuses_the_whole_push(self):
         """Intent: a push is all or nothing - one clean and one leaking ref in the same push
