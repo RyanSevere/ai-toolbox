@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/self/pre-push
 # Created by: Ryan Severe
 # Created: 2026-11-13
-# Last Updated: 2026-11-13
+# Last Updated: 2026-12-22
 # Description: ai-toolbox's own pre-push hook, turned on once per clone with
 #              git config core.hooksPath githooks/self. It runs one-way gate 1
 #              on every branch ref pushed, so a leak is refused before it is
@@ -74,7 +74,8 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
     *) continue ;;
   esac
 
-  if ! sh "$gate" "$pattern_file" "$local_sha" "$remote_sha" < /dev/null; then
+  # git passes the remote's name as the hook's first argument.
+  if ! sh "$gate" "$pattern_file" "$local_sha" "$remote_sha" "${1:-}" < /dev/null; then
     echo "pre-push: the leak denylist refused $remote_ref" >&2
     failed=1
   fi

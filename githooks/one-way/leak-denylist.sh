@@ -4,11 +4,12 @@
 # Path: {PROJECT_ROOT}/githooks/one-way/leak-denylist.sh
 # Created by: Ryan Severe
 # Created: 2026-10-15
-# Last Updated: 2026-11-06
-# Description: One-way gate 1. Refuses a push whose added lines contain any
-#              string in the profile's denylist - repository names, private
-#              address prefixes, employer strings. Reports where, never what.
-#              Usage: leak-denylist.sh PATTERNS LOCAL_SHA REMOTE_SHA.
+# Last Updated: 2026-12-22
+# Description: One-way gate 1. Refuses a push where a line added by any commit
+#              in it contains any string in the profile's denylist - repository
+#              names, private address prefixes, employer strings. Reports
+#              where, never what.
+#              Usage: leak-denylist.sh PATTERNS LOCAL_SHA REMOTE_SHA [REMOTE].
 ################################################################################
 # ===========================================================================
 #
@@ -49,10 +50,12 @@ set -u
 lib="$(dirname "$0")/../lib"
 . "$lib/pattern_file.sh"
 . "$lib/commit_range.sh"
+. "$lib/pushed_lines.sh"
 
 pattern_file="${1:-}"
 local_sha="${2:-}"
 remote_sha="${3:-}"
+remote_name="${4:-}"
 
 work="$(mktemp -d)" || { echo "REFUSED: no temporary directory."; exit 1; }
 trap 'rm -rf "$work"' EXIT
@@ -64,28 +67,32 @@ if [ -z "$local_sha" ]; then
   exit 1
 fi
 
-# A new branch is diffed against the empty tree: every line in it is new.
-if is_new_branch "$remote_sha" || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
-  base="$(git hash-object -t tree /dev/null)"
-else
-  base="$remote_sha"
-fi
-
-# A diff that fails yields no added lines, and scanning no lines is not a pass.
-if ! git diff --unified=0 --no-color --no-ext-diff "$base" "$local_sha" > "$work/diff" 2>/dev/null; then
+# A read that fails yields no added lines, and scanning no lines is not a pass.
+unread() {
   echo "REFUSED: could not compute the lines this push adds, so none were checked."
   exit 1
-fi
+}
 
 # Locations and texts in two files, line for line, so only the text is matched and
 # only the location is ever printed.
-awk -v locs="$work/locs" -v texts="$work/texts" '
-  /^\+\+\+ / { file = substr($0, 7); next }
-  /^@@/      { split($3, a, ","); line = substr(a[1], 2) + 0; next }
-  /^\+/      { print file ":" line > locs; print substr($0, 2) > texts; line++; next }
-' "$work/diff"
-: >> "$work/locs"
-: >> "$work/texts"
+: > "$work/locs"
+: > "$work/texts"
+
+# With no known start, the whole tip is new: it is read against the empty tree, and then
+# every commit the named remote does not already have, or every commit when none is named.
+if is_new_branch "$remote_sha" || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+  git diff --unified=0 --no-color --no-ext-diff "$(git hash-object -t tree /dev/null)" \
+    "$local_sha" > "$work/diff" 2>/dev/null || unread
+  read_added "$work" || unread
+  if [ -n "$remote_name" ]; then
+    set -- --not "--remotes=$remote_name"
+  else
+    set --
+  fi
+else
+  set -- "^$remote_sha"
+fi
+pushed_lines "$work" "$local_sha" "$@" || unread
 
 # Fixed strings, case-folded in awk: grep 3.0, which Git for Windows ships, aborts
 # on -F -i together.
@@ -108,4 +115,6 @@ awk 'NR == FNR { want[$1]; next } FNR in want { print "  " $0 }' "$work/index" "
 echo ""
 echo "These lines carry something that must not reach the public core. Remove it,"
 echo "or move the content to the profile."
+echo "Fix it in the commit named, by amending or rebasing: a later commit that removes"
+echo "the line does not take it out of the push."
 exit 1

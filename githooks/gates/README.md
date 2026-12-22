@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/gates/README.md
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-29
+# Last Updated: 2026-12-22
 # Description: One line for each generic gate the core ships. The contract a gate
 #              meets is in ../README.md.
 ################################################################################
@@ -54,7 +54,7 @@ Each is a script in this folder, and each reads only the repository it runs in.
 - `ruff`: refuses a push that adds a ruff finding the baseline does not already hold.
 - `run-expressions`: refuses a `${{ }}` expression inside a workflow `run:` script.
 - `secret-defaults`: refuses a default value on a secret-named variable in compose, YAML or env-example files.
-- `secret-scan`: refuses added lines that carry a credential shape.
+- `secret-scan`: refuses added lines that carry a credential shape, reading every commit in the push, not only the net change.
 - `self-render`: in a profile's source repository, refuses rendered copies that differ from what the source renders.
 - `shellcheck`: refuses a push that adds a ShellCheck finding the baseline does not already hold.
 - `test-orphans`: refuses a test file no declared test root covers, and a root that covers nothing.
