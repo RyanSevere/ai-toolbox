@@ -4,7 +4,7 @@
 # Path: {PROJECT_ROOT}/githooks/lib/secret_shapes.py
 # Created by: Ryan Severe
 # Created: 2026-11-16
-# Last Updated: 2026-11-17
+# Last Updated: 2026-12-22
 # Description: The one source of the credential shapes, read by the push gate
 #              and by the write-time observer hook. find(lines) reports a
 #              private key header, a bare 32-hex token, an env-style
@@ -16,7 +16,8 @@
 #              by design: a line can opt out with 'secret-scan: allow'. As a
 #              command line it reads 'path:line: text' lines on stdin, prints
 #              'path:line: <shape>' per hit - where, never what - and exits 1
-#              on any hit. Stdlib only.
+#              on any hit. Run that way it reads any bytes, as UTF-8 with bad ones
+#              replaced. Stdlib only.
 ################################################################################
 # ===========================================================================
 #
@@ -175,4 +176,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Any bytes are read, lines split only on line feeds, whatever the environment says.
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     sys.exit(main())
